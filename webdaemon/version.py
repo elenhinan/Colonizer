@@ -1,4 +1,4 @@
-__version_info__ = ('2', '1', '2')
+__version_info__ = ('2', '2', '0')
 __version__ = '.'.join(__version_info__)
 
 # version log
@@ -19,3 +19,9 @@ __version__ = '.'.join(__version_info__)
 # - improved performance with YOLO-based hi-res AI-detection
 # v2.1.1
 # - ui improvements
+# v2.1.2
+# - fixes
+# v2.2.0
+# - support for GPIO leds
+# - added manually drawing CFUs
+# - fixed libcamera compability

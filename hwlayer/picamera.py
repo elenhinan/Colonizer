@@ -2,6 +2,8 @@ from hwlayer.hwlog import logging
 import time
 from io import BytesIO
 from picamera2 import Picamera2
+Picamera2.set_logging(level=logging.WARNING, output=None)
+logging.getLogger('picamera2').setLevel(logging.WARNING)
 from libcamera import Transform
 try:
 	from libcamera import controls
