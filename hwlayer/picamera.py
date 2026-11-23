@@ -29,7 +29,7 @@ class PiHQCamera2(BaseCamera):
 		self._config['controls'].update({
 			'ExposureTimeMode': EXPOSURE_TIME_MODE_MANUAL,
 			'AnalogueGainMode': ANALOGUE_GAIN_MODE_MANUAL,
-			'AnalogueGain': 4.0,
+			'AnalogueGain': 1.0,
 		})
 		self._cam.configure(self._config)
 		self._last_active = 0
