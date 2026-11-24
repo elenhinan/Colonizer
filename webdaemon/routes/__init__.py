@@ -13,6 +13,7 @@ from . import tools
 from . import users
 from . import hiscore
 from . import hive
+from . import calibrate
 
 # -------------------------------
 # Register blueprints
@@ -28,6 +29,7 @@ blueprints = [
 	users,
 	hiscore,
 	hive,
+	calibrate
 ]
 
 for bp in blueprints:
