@@ -36,8 +36,8 @@ def capture_image(capture_settings={}) -> Tuple[bool, np.ndarray]:
         if 'error' in response:
             return False, response['error']
         else:
-            buffer = socket.recv(copy=True)
-            image = np.frombuffer(buffer, dtype=response['dtype']).copy()
+            frame = socket.recv(copy=False)
+            image = np.frombuffer(frame, dtype=response['dtype']).copy()
             image = image.reshape(response['shape'])
             return True, image
     except Exception as e:

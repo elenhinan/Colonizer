@@ -1,36 +1,16 @@
 import cv2
 import numpy as np
 
-def find_circle(
+def _cast_radial_rays(
    image,
-   num_rays: int = 64,
-   edge_threshold: int = -1,
-   blur_ksize: tuple = (9, 9),
-   inward: bool = False,
-   line_color: tuple = (0, 0, 255),
-   vis_image = None,
-   min_radius: float = 0.4,
-   outlier_ratio: float = 0.2,
-   outlier_color: tuple = (128, 128, 128)
+   num_rays: int,
+   edge_threshold: int,
+   blur_ksize: tuple,
+   inward: bool,
+   min_radius: float,
+   max_radius: float = None,
 ):
-   """
-   Finds a circle in an image using radial ray-marching and algebraic circle fitting.
-
-   :param image: Input BGR or grayscale image.
-   :param num_rays: Number of radial rays cast around 360 degrees.
-   :param edge_threshold: Intensity threshold on blurred grayscale to detect an edge.
-   :param blur_ksize: Gaussian blur kernel size to suppress noise.
-   :param inward: Search direction along each ray.
-      True: march from image edges towards center.
-      False: march from center outward (default).
-   :param line_color: (B, G, R) color for ray lines drawn on the visualization image.
-   :param vis_image: Optional image to draw lines onto. If None, draws on top of blurred grayscale.
-   :param min_radius: Minimum radius as fraction of image height (rays start/stop here, ignoring center).
-   :param outlier_ratio: Fraction of worst-fitting edge points to ignore (default 0.2 for 20%).
-   :param outlier_color: (B, G, R) color for discarded outlier rays on the visualization image.
-   :return: (cx, cy, cr, vis_image) rounded center coordinates, radius, and visualization image.
-   """
-
+   """Cast radial rays from or toward the image center and return detected edge points."""
    # convert to grayscale image if needed
    if len(image.shape) == 3:
       gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -38,22 +18,22 @@ def find_circle(
       gray = image
 
    h, w = gray.shape
+   ref = min(h, w)
    x0, y0 = w / 2.0, h / 2.0  # Center of image as ray origin
-   r_min_px = max(0, int(round(min_radius * h)))
+   r_min_px = max(0, int(round(min_radius * ref)))
+   r_max_cap = max(0, int(round(max_radius * ref))) if max_radius is not None else None
 
    # Smooth high-frequency sensor noise
    blurred = cv2.GaussianBlur(gray, blur_ksize, 0)
 
    # Apply Otsu's thresholding to find optimal threshold for edge detection
    if edge_threshold == -1:
-      edge_threshold, boolean_mask = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-   # Create or prepare visualization image on top of blurred grayscale
-   if vis_image is None:
-      vis_image = cv2.cvtColor(blurred, cv2.COLOR_GRAY2BGR)
-   else:
-      if not vis_image.flags.writeable:
-         vis_image = vis_image.copy()
+      if r_max_cap is not None and r_max_cap > 0:
+         otsu_mask = np.zeros_like(blurred, dtype=np.uint8)
+         cv2.circle(otsu_mask, (int(round(x0)), int(round(y0))), r_max_cap, 255, -1)
+         edge_threshold, _ = cv2.threshold(blurred[otsu_mask > 0], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+      else:
+         edge_threshold, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
    angles = np.linspace(0, 2 * np.pi, num_rays, endpoint=False)
 
@@ -76,7 +56,8 @@ def find_circle(
       elif sin_t < 0:
          r_limits.append(-y0 / sin_t)
 
-      r_max = int(min(r_limits)) if r_limits else int(np.hypot(w, h))
+      r_bound = int(min(r_limits)) if r_limits else int(np.hypot(w, h))
+      r_max = min(r_bound, r_max_cap) if r_max_cap is not None else r_bound
 
       # Choose ray march range and ray origin based on direction
       if inward:
@@ -103,52 +84,415 @@ def find_circle(
             break
 
    points = np.array(edge_points, dtype=np.float64)
-   if len(points) < 3:
-      raise ValueError("Fewer than 3 edge points detected; cannot fit circle.")
+   return points, edge_points, ray_origins, h, w
 
-   def _fit_circle(pts):
-      # Algebraic Circle Fit:
-      # (x - cx)^2 + (y - cy)^2 = cr^2
-      # Expands to: 2*cx*x + 2*cy*y + (cr^2 - cx^2 - cy^2) = x^2 + y^2
-      px = pts[:, 0]
-      py = pts[:, 1]
-      A = np.column_stack([2 * px, 2 * py, np.ones_like(px)])
-      b = px**2 + py**2
-      solution, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
-      c_x, c_y = solution[0], solution[1]
-      c_r = np.sqrt(max(0.0, solution[2] + c_x**2 + c_y**2))
-      return float(c_x), float(c_y), float(c_r)
 
-   # Initial fit across all detected points
-   cx, cy, cr = _fit_circle(points)
+def _draw_rays(vis_image, ray_origins, edge_points, inlier_indices, line_color, outlier_color, sx: float = 1.0, sy: float = 1.0):
+   """Draw inlier and outlier rays and detected edge markers on vis_image."""
+   ref = min(vis_image.shape[:2])
+   thickness = max(1, ref // 600)
+   dot_radius = max(2, thickness * 2)
+   marker_size = max(4, thickness * 4)
+   for i, (orig, pt) in enumerate(zip(ray_origins, edge_points)):
+      o = (int(round(orig[0] * sx)), int(round(orig[1] * sy)))
+      p = (int(round(pt[0] * sx)), int(round(pt[1] * sy)))
+      if i in inlier_indices:
+         cv2.line(vis_image, o, p, line_color, thickness)
+         cv2.circle(vis_image, p, dot_radius, line_color, -1)
+      else:
+         cv2.line(vis_image, o, p, outlier_color, thickness)
+         cv2.drawMarker(vis_image, p, outlier_color, cv2.MARKER_TILTED_CROSS, marker_size, thickness)
 
-   # Ignore worst fitting points (outlier rejection)
-   if outlier_ratio > 0.0 and len(points) > 3:
-      num_keep = int(round(len(points) * (1.0 - outlier_ratio)))
-      num_keep = max(3, min(len(points), num_keep))
-      residuals = np.abs(np.hypot(points[:, 0] - cx, points[:, 1] - cy) - cr)
+
+def _find_shape(
+   image,
+   fit_fn,
+   residual_fn,
+   min_points: int,
+   shape_name: str,
+   refit_fn=None,
+   num_rays: int = 64,
+   edge_threshold: int = -1,
+   blur_ksize: tuple = (9, 9),
+   inward: bool = False,
+   line_color: tuple = (0, 0, 255),
+   vis_image=None,
+   min_radius: float = 0.4,
+   max_radius: float = None,
+   outlier_ratio: float = 0.2,
+   outlier_color: tuple = (128, 128, 128),
+):
+   """Shared two-pass ray-marching shape detector with outlier rejection and visualization."""
+   points, edge_points, ray_origins, h, w = _cast_radial_rays(
+      image, num_rays, edge_threshold, blur_ksize, inward, min_radius, max_radius
+   )
+   if len(points) < min_points:
+      raise ValueError(f"Fewer than {min_points} edge points detected; cannot fit {shape_name}.")
+
+   if outlier_ratio > 0.0 and len(points) > min_points:
+      num_keep = max(min_points, min(len(points), int(round(len(points) * (1.0 - outlier_ratio)))))
+   else:
+      num_keep = len(points)
+
+   model = fit_fn(points, num_keep)
+
+   if num_keep < len(points):
+      residuals = residual_fn(points, model)
       sort_order = np.argsort(residuals)
       inlier_indices = set(sort_order[:num_keep])
       inliers = points[sort_order[:num_keep]]
-      cx, cy, cr = _fit_circle(inliers)
+      if refit_fn is not None:
+         model = refit_fn(inliers, model)
+      else:
+         model = fit_fn(inliers, len(inliers))
    else:
       inlier_indices = set(range(len(points)))
+      if refit_fn is not None:
+         model = refit_fn(points, model)
 
-   # Draw detected rays and edge points on vis_image
-   for i, (orig, pt) in enumerate(zip(ray_origins, edge_points)):
-      if i in inlier_indices:
-         cv2.line(vis_image, orig, pt, line_color, 1)
-         cv2.circle(vis_image, pt, 2, line_color, -1)
-      else:
-         cv2.line(vis_image, orig, pt, outlier_color, 1)
-         cv2.drawMarker(vis_image, pt, outlier_color, cv2.MARKER_TILTED_CROSS, 4, 1)
+   if vis_image is not None:
+      _draw_rays(
+         vis_image,
+         ray_origins,
+         edge_points,
+         inlier_indices,
+         line_color,
+         outlier_color,
+         sx=vis_image.shape[1] / float(w),
+         sy=vis_image.shape[0] / float(h),
+      )
+   return model, h, w
+
+
+def _fit_circle(pts, _trim_keep=None):
+   """Algebraic least-squares circle fit returning (cx, cy, cr)."""
+   # (x - cx)^2 + (y - cy)^2 = cr^2
+   # Expands to: 2*cx*x + 2*cy*y + (cr^2 - cx^2 - cy^2) = x^2 + y^2
+   px = pts[:, 0]
+   py = pts[:, 1]
+   A = np.column_stack([2 * px, 2 * py, np.ones_like(px)])
+   b = px**2 + py**2
+   solution, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+   c_x, c_y = solution[0], solution[1]
+   c_r = np.sqrt(max(0.0, solution[2] + c_x**2 + c_y**2))
+   return float(c_x), float(c_y), float(c_r)
+
+
+def _circle_residuals(pts, model):
+   """Radial distance residual from each point to the fitted circle."""
+   cx, cy, cr = model
+   return np.abs(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) - cr)
+
+
+def find_circle(
+   image,
+   num_rays: int = 64,
+   edge_threshold: int = -1,
+   blur_ksize: tuple = (9, 9),
+   inward: bool = False,
+   line_color: tuple = (0, 0, 255),
+   vis_image = None,
+   min_radius: float = 0.4,
+   max_radius: float = None,
+   outlier_ratio: float = 0.2,
+   outlier_color: tuple = (128, 128, 128)
+):
+   """
+   Finds a circle in an image using radial ray-marching and algebraic circle fitting.
+
+   :param image: Input BGR or grayscale image.
+   :param num_rays: Number of radial rays cast around 360 degrees.
+   :param edge_threshold: Intensity threshold on blurred grayscale to detect an edge.
+   :param blur_ksize: Gaussian blur kernel size to suppress noise.
+   :param inward: Search direction along each ray.
+      True: march from image edges towards center.
+      False: march from center outward (default).
+   :param line_color: (B, G, R) color for ray lines drawn on the visualization image.
+   :param vis_image: Optional image to draw rays onto in-place. If None, no visualization is drawn.
+   :param min_radius: Minimum radius as fraction of min(h, w) (outward rays start here; inward rays end here, ignoring center).
+   :param max_radius: Optional maximum radius as fraction of min(h, w) (inward rays start here; outward rays end here, ignoring outer region). If None, uses image boundary.
+   :param outlier_ratio: Fraction of worst-fitting edge points to ignore (default 0.2 for 20%).
+   :param outlier_color: (B, G, R) color for discarded outlier rays on the visualization image.
+   :return: (cx, cy, cr) rounded center coordinates and radius normalized by min(h, w).
+   """
+   (cx, cy, cr), h, w = _find_shape(
+      image,
+      fit_fn=_fit_circle,
+      residual_fn=_circle_residuals,
+      min_points=3,
+      shape_name="circle",
+      refit_fn=None,
+      num_rays=num_rays,
+      edge_threshold=edge_threshold,
+      blur_ksize=blur_ksize,
+      inward=inward,
+      line_color=line_color,
+      vis_image=vis_image,
+      min_radius=min_radius,
+      max_radius=max_radius,
+      outlier_ratio=outlier_ratio,
+      outlier_color=outlier_color,
+   )
 
    ref = min(h, w)
    cx = round(cx / ref, 4)
    cy = round(cy / ref, 4)
    cr = round(cr / ref, 4)
 
-   return cx, cy, cr, vis_image
+   return cx, cy, cr
+
+
+def _rect_residuals_uv(u, v, u0, u1, v0, v1):
+   """Exact Euclidean distance from (u, v) points to the perimeter of [u0, u1] x [v0, v1]."""
+   du = np.maximum(np.maximum(u0 - u, 0.0), u - u1)
+   dv = np.maximum(np.maximum(v0 - v, 0.0), v - v1)
+   outside = np.hypot(du, dv)
+   inside = np.minimum(np.minimum(u - u0, u1 - u), np.minimum(v - v0, v1 - v))
+   return np.where((du > 0.0) | (dv > 0.0), outside, inside)
+
+
+def _rectangle_residuals(pts, model):
+   """Exact Euclidean distance from image points to the fitted rotated rectangle perimeter."""
+   theta, u0, u1, v0, v1 = model
+   c, s = np.cos(theta), np.sin(theta)
+   u = pts[:, 0] * c + pts[:, 1] * s
+   v = -pts[:, 0] * s + pts[:, 1] * c
+   return _rect_residuals_uv(u, v, u0, u1, v0, v1)
+
+
+def _wrap_quarter_turn(theta):
+   """Wrap angle in radians into (-pi/4, pi/4]."""
+   half_pi = np.pi / 2.0
+   q = np.pi / 4.0
+   t = ((theta + q) % half_pi) - q
+   if t <= -q:
+      t += half_pi
+   return float(t)
+
+
+def _normalize_rect_frame(theta, u0, u1, v0, v1):
+   """Ensure u0 <= u1, v0 <= v1, and theta is in (-pi/4, pi/4] with exact 90-degree axis swaps."""
+   if u0 > u1:
+      u0, u1 = u1, u0
+   if v0 > v1:
+      v0, v1 = v1, v0
+   while theta > np.pi / 4.0:
+      theta -= np.pi / 2.0
+      u0, u1, v0, v1 = -v1, -v0, u0, u1
+   while theta <= -np.pi / 4.0:
+      theta += np.pi / 2.0
+      u0, u1, v0, v1 = v0, v1, -u1, -u0
+   return float(theta), float(u0), float(u1), float(v0), float(v1)
+
+
+def _assign_rect_sides(u, v, u0, u1, v0, v1):
+   """Assign each (u, v) point to its nearest rectangle side (0=left, 1=right, 2=top, 3=bottom)."""
+   dv_span = np.maximum(np.maximum(v0 - v, 0.0), v - v1)
+   du_span = np.maximum(np.maximum(u0 - u, 0.0), u - u1)
+   return np.argmin(np.vstack([
+      np.hypot(u - u0, dv_span),
+      np.hypot(u - u1, dv_span),
+      np.hypot(du_span, v - v0),
+      np.hypot(du_span, v - v1),
+   ]), axis=0)
+
+
+def _fit_rect_sides_at_angle(pts, theta, use_median=True, iters=4):
+   """Fit the 4 rectangle side coordinates [u0, u1] x [v0, v1] at a fixed orientation theta."""
+   c, s = np.cos(theta), np.sin(theta)
+   u = pts[:, 0] * c + pts[:, 1] * s
+   v = -pts[:, 0] * s + pts[:, 1] * c
+
+   cu, cv = np.median(u), np.median(v)
+   k = max(1, min(len(pts) // 8, 5))
+
+   def init_side(primary, secondary, mask, fallback):
+      if not np.any(mask):
+         return fallback
+      p_vals = primary[mask]
+      s_dist = np.abs(secondary[mask])
+      idx = np.argsort(s_dist)[:min(k, len(p_vals))]
+      return float(np.median(p_vals[idx]))
+
+   u0 = init_side(u, v - cv, u < cu, float(np.min(u)))
+   u1 = init_side(u, v - cv, u >= cu, float(np.max(u)))
+   v0 = init_side(v, u - cu, v < cv, float(np.min(v)))
+   v1 = init_side(v, u - cu, v >= cv, float(np.max(v)))
+   if u0 > u1:
+      u0, u1 = u1, u0
+   if v0 > v1:
+      v0, v1 = v1, v0
+
+   agg = np.median if use_median else np.mean
+   for _ in range(iters):
+      assign = _assign_rect_sides(u, v, u0, u1, v0, v1)
+      if np.any(assign == 0):
+         u0 = float(agg(u[assign == 0]))
+      if np.any(assign == 1):
+         u1 = float(agg(u[assign == 1]))
+      if np.any(assign == 2):
+         v0 = float(agg(v[assign == 2]))
+      if np.any(assign == 3):
+         v1 = float(agg(v[assign == 3]))
+      if u0 > u1:
+         u0, u1 = u1, u0
+      if v0 > v1:
+         v0, v1 = v1, v0
+
+   res = _rect_residuals_uv(u, v, u0, u1, v0, v1)
+   return u0, u1, v0, v1, res
+
+
+def _fit_rectangle_initial(pts, trim_keep):
+   """Coarse-to-fine robust search over rectangle angles in (-45, 45] degrees."""
+   def score(res):
+      if trim_keep is not None and trim_keep < len(res):
+         part = np.partition(res, trim_keep - 1)[:trim_keep]
+         return float(np.sum(part * part))
+      return float(np.sum(res * res))
+
+   best_cost = np.inf
+   best = None
+   for deg in np.linspace(-42.0, 45.0, 30):
+      th = np.deg2rad(deg)
+      u0, u1, v0, v1, res = _fit_rect_sides_at_angle(pts, th, use_median=True, iters=4)
+      cost = score(res)
+      if cost < best_cost:
+         best_cost = cost
+         best = (float(th), u0, u1, v0, v1)
+
+   best_deg = np.rad2deg(best[0])
+   for deg in np.linspace(best_deg - 3.0, best_deg + 3.0, 13):
+      th = _wrap_quarter_turn(np.deg2rad(deg))
+      u0, u1, v0, v1, res = _fit_rect_sides_at_angle(pts, th, use_median=True, iters=4)
+      cost = score(res)
+      if cost < best_cost:
+         best_cost = cost
+         best = (th, u0, u1, v0, v1)
+
+   return best
+
+
+def _refine_rectangle_tls(pts, initial_model, iters: int = 8):
+   """Continuous Total Least Squares refinement of rectangle orientation and sides on inliers."""
+   theta, u0, u1, v0, v1 = initial_model
+
+   for _ in range(iters):
+      c, s = np.cos(theta), np.sin(theta)
+      u = pts[:, 0] * c + pts[:, 1] * s
+      v = -pts[:, 0] * s + pts[:, 1] * c
+
+      assign = _assign_rect_sides(u, v, u0, u1, v0, v1)
+
+      Mxx = Myy = Mxy = 0.0
+      for side_id in (0, 1):
+         p = pts[assign == side_id]
+         if len(p) >= 2:
+            d = p - np.mean(p, axis=0)
+            Mxx += float(np.sum(d[:, 0] ** 2))
+            Myy += float(np.sum(d[:, 1] ** 2))
+            Mxy += float(np.sum(d[:, 0] * d[:, 1]))
+      for side_id in (2, 3):
+         p = pts[assign == side_id]
+         if len(p) >= 2:
+            d = p - np.mean(p, axis=0)
+            Mxx += float(np.sum(d[:, 1] ** 2))
+            Myy += float(np.sum(d[:, 0] ** 2))
+            Mxy -= float(np.sum(d[:, 0] * d[:, 1]))
+
+      if Mxx + Myy > 1e-12:
+         theta_tls = 0.5 * np.arctan2(-2.0 * Mxy, Myy - Mxx)
+         # Track angle continuously without 90-degree jumps so side assignments stay valid
+         diff = ((theta_tls - theta + np.pi / 2.0) % np.pi) - np.pi / 2.0
+         theta = theta + diff
+
+      c, s = np.cos(theta), np.sin(theta)
+      u = pts[:, 0] * c + pts[:, 1] * s
+      v = -pts[:, 0] * s + pts[:, 1] * c
+      if np.any(assign == 0):
+         u0 = float(np.mean(u[assign == 0]))
+      if np.any(assign == 1):
+         u1 = float(np.mean(u[assign == 1]))
+      if np.any(assign == 2):
+         v0 = float(np.mean(v[assign == 2]))
+      if np.any(assign == 3):
+         v1 = float(np.mean(v[assign == 3]))
+      if u0 > u1:
+         u0, u1 = u1, u0
+      if v0 > v1:
+         v0, v1 = v1, v0
+
+   return _normalize_rect_frame(theta, u0, u1, v0, v1)
+
+
+def find_rectangle(
+   image,
+   num_rays: int = 64,
+   edge_threshold: int = -1,
+   blur_ksize: tuple = (9, 9),
+   inward: bool = False,
+   line_color: tuple = (0, 0, 255),
+   vis_image=None,
+   min_radius: float = 0.4,
+   max_radius: float = None,
+   outlier_ratio: float = 0.2,
+   outlier_color: tuple = (128, 128, 128),
+):
+   """
+   Finds a rotated rectangle in an image using radial ray-marching and trimmed TLS fitting.
+
+   :param image: Input BGR or grayscale image.
+   :param num_rays: Number of radial rays cast around 360 degrees.
+   :param edge_threshold: Intensity threshold on blurred grayscale to detect an edge.
+   :param blur_ksize: Gaussian blur kernel size to suppress noise.
+   :param inward: Search direction along each ray.
+      True: march from image edges towards center.
+      False: march from center outward (default).
+   :param line_color: (B, G, R) color for ray lines drawn on the visualization image.
+   :param vis_image: Optional image to draw rays onto in-place. If None, no visualization is drawn.
+   :param min_radius: Minimum radius as fraction of min(h, w) (outward rays start here; inward rays end here, ignoring center).
+   :param max_radius: Optional maximum radius as fraction of min(h, w) (inward rays start here; outward rays end here, ignoring outer region). If None, uses image boundary.
+   :param outlier_ratio: Fraction of worst-fitting edge points to ignore (default 0.2 for 20%).
+   :param outlier_color: (B, G, R) color for discarded outlier rays on the visualization image.
+   :return: (x, y, w, h, angle) where (x, y) is the rotated top-left corner and (w, h) are width
+      and height normalized by min(image_height, image_width), and angle is clockwise rotation in degrees
+      within (-45, 45].
+   """
+   (theta, u0, u1, v0, v1), h, w = _find_shape(
+      image,
+      fit_fn=_fit_rectangle_initial,
+      residual_fn=_rectangle_residuals,
+      min_points=4,
+      shape_name="rectangle",
+      refit_fn=_refine_rectangle_tls,
+      num_rays=num_rays,
+      edge_threshold=edge_threshold,
+      blur_ksize=blur_ksize,
+      inward=inward,
+      line_color=line_color,
+      vis_image=vis_image,
+      min_radius=min_radius,
+      max_radius=max_radius,
+      outlier_ratio=outlier_ratio,
+      outlier_color=outlier_color,
+   )
+
+   cos_t, sin_t = np.cos(theta), np.sin(theta)
+   tl_x = u0 * cos_t - v0 * sin_t
+   tl_y = u0 * sin_t + v0 * cos_t
+   rw = u1 - u0
+   rh = v1 - v0
+
+   ref = min(h, w)
+   x = round(float(tl_x / ref), 4)
+   y = round(float(tl_y / ref), 4)
+   rw = round(float(rw / ref), 4)
+   rh = round(float(rh / ref), 4)
+   angle = round(float(np.rad2deg(theta)), 4)
+   if angle == 0.0:
+      angle = 0.0
+
+   return x, y, rw, rh, angle
 
 def compute_white_balance_and_gamma(
    image,
@@ -244,7 +588,7 @@ def get_exposure_factor(image, target_max=0.95, percentile=99.8):
    """Adjusts the exposure of an image based on the maximum pixel intensity."""
    current_max = np.percentile(image, percentile) / 255.0
    if current_max == 0:
-      return image, 1.0  # Avoid division by zero
+      return 1.0  # Avoid division by zero
    exposure_factor = target_max / current_max
    return exposure_factor
 
@@ -252,3 +596,315 @@ def is_overexposed(image, percentile=99, threshold=0.95):
    """Checks if the image is overexposed based on a threshold."""
    exposure_value = np.percentile(image, percentile)
    return exposure_value > threshold * 255
+
+
+def _srgb_to_linear(v):
+   """Convert normalized [0, 1] sRGB values to linear light intensity."""
+   v = np.clip(v, 0.0, 1.0)
+   return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+
+def _rect_corners(px: float, py: float, pw: float, ph: float, cos_t: float, sin_t: float):
+   """Return the 4 corner points (4x2 float64) of a rotated rectangle from top-left + size."""
+   return np.array([
+      [px, py],
+      [px + pw * cos_t, py + pw * sin_t],
+      [px + pw * cos_t - ph * sin_t, py + pw * sin_t + ph * cos_t],
+      [px - ph * sin_t, py + ph * cos_t],
+   ], dtype=np.float64)
+
+
+def _linear_wb_gains(bgr_pixels: np.ndarray, current_wb: list):
+   """Compute updated [wb_red, wb_blue] gains and max residual from BGR pixels."""
+   lin = _srgb_to_linear(bgr_pixels.astype(np.float64) / 255.0)
+   lin_b, lin_g, lin_r = float(np.mean(lin[:, 0])), float(np.mean(lin[:, 1])), float(np.mean(lin[:, 2]))
+   gain_r = lin_g / max(1e-6, lin_r)
+   gain_b = lin_g / max(1e-6, lin_b)
+   wb_r = round(float(np.clip(current_wb[0] * gain_r, 0.5, 8.0)), 2)
+   wb_b = round(float(np.clip(current_wb[1] * gain_b, 0.5, 8.0)), 2)
+   wb_error = float(max(abs(1.0 - gain_r), abs(1.0 - gain_b)))
+   return [wb_r, wb_b], wb_error
+
+
+def estimate_next_exposure(
+   current_exp: int,
+   current_brightness: float,
+   target_brightness: float,
+   saturation_pct: float = 0.0,
+   prev_sample=None,
+   min_exp: int = 1000,
+   max_exp: int = 1000000,
+) -> int:
+   """Estimate the next exposure duration in microseconds to reach target_brightness."""
+   if saturation_pct > 5.0 or current_brightness >= 0.97:
+      divisor = 3.0 if (saturation_pct > 50.0 or current_brightness >= 0.99) else 2.0
+      next_exp = current_exp / divisor
+   elif current_brightness <= 0.01:
+      next_exp = current_exp * 4.0
+   else:
+      gamma = 1.6
+      if prev_sample is not None:
+         prev_exp, prev_b = prev_sample
+         if prev_exp > 0 and prev_b > 0.01 and current_exp > 0:
+            log_b = abs(np.log(current_brightness / prev_b))
+            log_e = abs(np.log(current_exp / prev_exp))
+            if log_b > 0.05 and log_e > 0.05:
+               gamma = float(np.clip(np.log(current_exp / prev_exp) / np.log(current_brightness / prev_b), 0.8, 3.0))
+      scale = float(np.clip((target_brightness / current_brightness) ** gamma, 0.25, 4.0))
+      next_exp = current_exp * scale
+
+   next_exp = int(round(next_exp / 100.0) * 100)
+   return int(max(min_exp, min(max_exp, next_exp)))
+
+
+def compute_crop_from_ring(
+   raw_image,
+   rotation: str = "none",
+   min_radius: float = 0.2,
+   edge_threshold: int = -1,
+   vis_image=None,
+) -> dict:
+   """Find LED ring circle on an uncropped raw sensor frame and compute 8px-aligned square crop."""
+   cx, cy, cr = find_circle(
+      raw_image,
+      inward=False,
+      min_radius=min_radius,
+      edge_threshold=edge_threshold,
+      line_color=(0, 255, 255),
+      vis_image=vis_image,
+   )
+
+   raw_h, raw_w = raw_image.shape[:2]
+   ref = min(raw_h, raw_w)
+   cx_px = cx * ref
+   cy_px = cy * ref
+   cr_px = cr * ref
+
+   max_side = int(np.floor(min(raw_h, raw_w) / 8.0) * 8)
+   desired_side = int(np.ceil((2.0 * cr_px) / 8.0) * 8)
+   side = max(8, min(max_side, desired_side))
+
+   max_x = int(np.floor((raw_w - side) / 8.0) * 8)
+   max_y = int(np.floor((raw_h - side) / 8.0) * 8)
+   crop_x = max(0, min(max_x, int(round((cx_px - side / 2.0) / 8.0) * 8)))
+   crop_y = max(0, min(max_y, int(round((cy_px - side / 2.0) / 8.0) * 8)))
+
+   rel_x = cx_px - crop_x
+   rel_y = cy_px - crop_y
+   rot = (rotation or "none").lower()
+   if rot == "cw":
+      mask_cx_px, mask_cy_px = side - rel_y, rel_x
+   elif rot == "ccw":
+      mask_cx_px, mask_cy_px = rel_y, side - rel_x
+   elif rot == "180":
+      mask_cx_px, mask_cy_px = side - rel_x, side - rel_y
+   else:
+      mask_cx_px, mask_cy_px = rel_x, rel_y
+
+   if vis_image is not None:
+      thickness = max(5, ref // 400)
+      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round(cr_px)), (255, 0, 0), thickness)
+      cv2.rectangle(vis_image, (crop_x, crop_y), (crop_x + side, crop_y + side), (0, 0, 255), thickness)
+
+   return {
+      "cam_crop": [int(crop_x), int(crop_y), int(side), int(side)],
+      "crop_mask_cx": round(float(mask_cx_px / side), 4),
+      "crop_mask_cy": round(float(mask_cy_px / side), 4),
+      "crop_mask_cr": round(float(cr_px / side), 4),
+   }
+
+
+def analyze_diffuser(
+   image,
+   current_wb,
+   min_radius: float = 0.2,
+   edge_threshold: int = -1,
+   lower_threshold: int = 30,
+   upper_threshold: int = 240,
+   vis_image=None,
+) -> dict:
+   """Detect inner diffuser circle and compute white-balance gains from diffuser ring pixels."""
+   cx, cy, cr = find_circle(
+      image,
+      inward=False,
+      min_radius=min_radius,
+      edge_threshold=edge_threshold,
+      line_color=(0, 255, 255),
+      vis_image=vis_image,
+   )
+
+   h, w = image.shape[:2]
+   ref = min(h, w)
+   cx_px = cx * ref
+   cy_px = cy * ref
+   y_grid, x_grid = np.ogrid[:h, :w]
+   dist = np.hypot(x_grid - cx_px, y_grid - cy_px)
+   annulus = (dist >= (cr - 0.01) * ref) & (dist <= (cr + 0.08) * ref)
+
+   ring_px = image[annulus]
+   valid_annulus = np.all((ring_px > lower_threshold) & (ring_px < upper_threshold), axis=1)
+   vpx = ring_px[valid_annulus]
+
+   if len(vpx) < 100:
+      valid_all = np.all((image > lower_threshold) & (image < upper_threshold), axis=2)
+      vpx = image[valid_all]
+      if len(vpx) < 100:
+         raise ValueError("Insufficient non-saturated diffuser pixels for white balance.")
+
+   new_wb, wb_error = _linear_wb_gains(vpx, current_wb)
+   mean_b, mean_g, mean_r = np.mean(vpx, axis=0)
+
+   if vis_image is not None:
+      thickness = max(5, ref // 400)
+      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round(cr * ref)), (255, 0, 0), thickness)
+      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round((cr + 0.08) * ref)), (0, 255, 0), thickness)
+
+   return {
+      "crop_mask_cx": float(cx),
+      "crop_mask_cy": float(cy),
+      "crop_mask_cr": float(cr),
+      "cam_wb": new_wb,
+      "mean_rgb": [round(float(mean_r), 1), round(float(mean_g), 1), round(float(mean_b), 1)],
+      "wb_error": round(wb_error, 4),
+      "pixel_count": int(len(vpx)),
+   }
+
+
+def analyze_settleplate_agar(
+   image,
+   max_radius: float = None,
+   min_radius: float = 0.1,
+   agar_inset: float = 0.85,
+   edge_threshold: int = -1,
+   vis_image=None,
+) -> dict:
+   """Detect inner settleplate agar circle and measure interior agar brightness."""
+   cx, cy, cr = find_circle(
+      image,
+      inward=False,
+      min_radius=min_radius,
+      max_radius=max_radius,
+      edge_threshold=edge_threshold,
+      line_color=(0, 255, 255),
+      vis_image=vis_image,
+   )
+
+   h, w = image.shape[:2]
+   ref = min(h, w)
+   cx_px = cx * ref
+   cy_px = cy * ref
+   y_grid, x_grid = np.ogrid[:h, :w]
+   mask = np.hypot(x_grid - cx_px, y_grid - cy_px) <= (cr * agar_inset * ref)
+   if not np.any(mask):
+      raise ValueError("Detected agar region is empty.")
+
+   if len(image.shape) == 3:
+      gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+      sat_pct = float(np.mean(np.any(image[mask] >= 250, axis=1))) * 100.0
+   else:
+      gray = image
+      sat_pct = float(np.mean(image[mask] >= 250)) * 100.0
+
+   vals = gray[mask]
+   brightness = float(np.median(vals)) / 255.0
+   mean_brightness = float(np.mean(vals)) / 255.0
+
+   if vis_image is not None:
+      thickness = max(5, ref // 400)
+      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round(cr * ref)), (255, 0, 0), thickness)
+      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round(cr * agar_inset * ref)), (0, 255, 0), thickness)
+
+   return {
+      "agar_cx": float(cx),
+      "agar_cy": float(cy),
+      "agar_cr": float(cr),
+      "brightness": round(brightness, 4),
+      "mean_brightness": round(mean_brightness, 4),
+      "saturation_pct": round(sat_pct, 2),
+   }
+
+
+def analyze_white_paper(
+   image,
+   current_wb,
+   max_radius: float = None,
+   min_radius: float = 0.0,
+   inset: float = 0.1,
+   edge_threshold: int = -1,
+   vis_image=None,
+) -> dict:
+   """Detect white paper target rectangle and measure brightness + white-balance gains."""
+   h, w = image.shape[:2]
+   ref = min(h, w)
+   if max(h, w) > 600:
+      scale = 600.0 / float(max(h, w))
+      detect_img = cv2.resize(
+         image,
+         (int(round(w * scale)), int(round(h * scale))),
+         interpolation=cv2.INTER_AREA,
+      )
+   else:
+      detect_img = image
+
+   rx, ry, rw, rh, ang = find_rectangle(
+      detect_img,
+      inward=True,
+      min_radius=min_radius,
+      max_radius=max_radius,
+      edge_threshold=edge_threshold,
+      line_color=(0, 255, 255),
+      vis_image=vis_image,
+   )
+
+   th = np.deg2rad(ang)
+   c, s = np.cos(th), np.sin(th)
+   px, py, pw, ph = rx * ref, ry * ref, rw * ref, rh * ref
+
+   outer_pts = _rect_corners(px, py, pw, ph, c, s)
+   px_i = px + inset * pw * c - inset * ph * s
+   py_i = py + inset * pw * s + inset * ph * c
+   pw_i = pw * (1.0 - 2.0 * inset)
+   ph_i = ph * (1.0 - 2.0 * inset)
+   inner_pts = _rect_corners(px_i, py_i, pw_i, ph_i, c, s)
+
+   mask = np.zeros((h, w), dtype=np.uint8)
+   cv2.fillPoly(mask, [np.intp(np.round(inner_pts))], 255)
+   paper = image[mask > 0]
+   if len(paper) < 100:
+      raise ValueError("Detected white paper region is too small.")
+
+   if len(image.shape) == 3:
+      med_b, med_g, med_r = [float(x) for x in np.median(paper, axis=0)]
+      gray_vals = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)[mask > 0]
+      sat_pct = float(np.mean(np.any(paper >= 250, axis=1))) * 100.0
+   else:
+      med_g = med_r = med_b = float(np.median(paper))
+      gray_vals = paper
+      sat_pct = float(np.mean(paper >= 250)) * 100.0
+
+   brightness = float(np.median(gray_vals)) / 255.0
+   max_channel = max(med_r, med_g, med_b) / 255.0
+   wb_valid = bool((max_channel < 0.96) and (sat_pct < 5.0) and (min(med_r, med_g, med_b) > 20))
+
+   if wb_valid and len(image.shape) == 3:
+      # Use median BGR pixel vector as single representative unbiased sample if desired, or mean of non-sat paper pixels
+      new_wb, wb_error = _linear_wb_gains(np.array([[med_b, med_g, med_r]], dtype=np.float64), current_wb)
+   else:
+      new_wb = [round(float(current_wb[0]), 2), round(float(current_wb[1]), 2)]
+      wb_error = 1.0
+
+   if vis_image is not None:
+      thickness = max(5, ref // 400)
+      cv2.polylines(vis_image, [np.intp(np.round(outer_pts))], isClosed=True, color=(255, 0, 0), thickness=thickness)
+      cv2.polylines(vis_image, [np.intp(np.round(inner_pts))], isClosed=True, color=(0, 255, 0), thickness=thickness)
+
+   return {
+      "rect": [float(rx), float(ry), float(rw), float(rh), float(ang)],
+      "brightness": round(brightness, 4),
+      "max_channel": round(max_channel, 4),
+      "saturation_pct": round(sat_pct, 2),
+      "mean_rgb": [round(med_r, 1), round(med_g, 1), round(med_b, 1)],
+      "cam_wb": new_wb,
+      "wb_error": round(wb_error, 4),
+      "wb_valid": wb_valid,
+   }

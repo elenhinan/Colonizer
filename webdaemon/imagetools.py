@@ -21,25 +21,36 @@ def gen_mask(image, settings):
 	return mask
 
 def draw_mask(image, settings):
-	if not image.flags.writeable:
-		image = image.copy()
 	cx, cy, cr = get_circle(image, settings)
 	cv2.circle(image, (int(round(cx)), int(round(cy))), int(round(cr)), (0,255,0), 5)
 	return image
 
-def draw_circle(image, cx, cy, cr, color=(0,255,0)):
+def draw_circle(image, cx, cy, cr, color=(0,255,0), thickness=5):
 	h,w, *_ = image.shape
-	if not image.flags.writeable:
-		image = image.copy()
 	ref = min(h,w)
-	cv2.circle(image, (int(round(h*cx)), int(round(w*cy))), int(round(ref*cr)), color, 5)
+	cv2.circle(image, (int(round(ref*cx)), int(round(ref*cy))), int(round(ref*cr)), color, thickness)
 	return image
 
-def draw_rectangle(image, x, y, width, height, color=(0,0,255)):
+def draw_rectangle(image, x, y, width, height, angle=0, color=(0,0,255), thickness=5):
 	h,w, *_ = image.shape
-	if not image.flags.writeable:
-		image = image.copy()
-	cv2.rectangle(image, (int(round(w*x)), int(round(h*y))), (int(round(w*(x + width))), int(round(h*(y + height)))), color, 5)
+	ref = min(h,w)
+	px = ref * x
+	py = ref * y
+	pw = ref * width
+	ph = ref * height
+	if angle == 0:
+		cv2.rectangle(image, (int(round(px)), int(round(py))), (int(round(px + pw)), int(round(py + ph))), color, thickness)
+	else:
+		theta = math.radians(angle)
+		cos_t = math.cos(theta)
+		sin_t = math.sin(theta)
+		pts = np.array([
+			[px, py],
+			[px + pw * cos_t, py + pw * sin_t],
+			[px + pw * cos_t - ph * sin_t, py + pw * sin_t + ph * cos_t],
+			[px - ph * sin_t, py + ph * cos_t],
+		], dtype=np.float64)
+		cv2.polylines(image, [np.intp(np.round(pts))], isClosed=True, color=color, thickness=thickness)
 	return image
 
 def prep_img(image, factor=1.0):
@@ -232,16 +243,17 @@ def rotate_image(image, settings):
 		return image
 	return cv2.rotate(image, dir)
 
-def draw_histogram(image: np.ndarray) -> np.ndarray:
+def draw_histogram(image: np.ndarray, source: np.ndarray = None) -> np.ndarray:
 	# draw in upper right corner
-	width = int(image.shape[0] * 0.2)
+	width = int(min(image.shape[:2]) * 0.2)
 	height = int(width/2)
 	margin = int(width*0.05)
 
-	x2 = image.shape[0] - margin
+	x2 = image.shape[1] - margin
 	x1 = x2 - width
 	y1 = margin
 	y2 = y1 + height
+	hist_src = source if source is not None else image
 	# copy part of image to draw on
 	hist_image = image[y1:y2,x1:x2]
 	white_rect = np.ones(hist_image.shape, dtype=np.uint8) * 255
@@ -253,7 +265,7 @@ def draw_histogram(image: np.ndarray) -> np.ndarray:
 		ch_img = np.zeros_like(hist_image)
 		# calc histogram
 		bins = np.linspace(0,1,256)
-		hist = cv2.calcHist([image], [channel], None, [256], [0,256])[:,0].astype(float)
+		hist = cv2.calcHist([hist_src], [channel], None, [256], [0,256])[:,0].astype(float)
 		# logarithmic histogram
 		hist = np.log(hist+1)
 		# normalize

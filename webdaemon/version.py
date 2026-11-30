@@ -1,4 +1,4 @@
-__version_info__ = ('2', '2', '0')
+__version_info__ = ('2', '3', '0')
 __version__ = '.'.join(__version_info__)
 
 # version log
@@ -25,3 +25,6 @@ __version__ = '.'.join(__version_info__)
 # - support for GPIO leds
 # - added manually drawing CFUs
 # - fixed libcamera compability
+# v2.3.0
+# - added interactive camera calibration wizard (sensor crop, diffuser/ring white balance, settleplate & plate exposure/WB)
+# - added automatic dated settings backup on save

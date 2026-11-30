@@ -1,195 +1,434 @@
+import base64
+import copy
 import os
-from datetime import datetime
-from flask import Blueprint, current_app, render_template, request, session, jsonify, redirect, make_response, g
+import cv2
+import numpy as np
+from flask import Blueprint, current_app, render_template, request, session, jsonify
 import hwlayer.client
-from math import floor, ceil
-from webdaemon.model import Settleplate
-from webdaemon.imagetools import *
-from webdaemon.camtools import *
+from webdaemon.imagetools import rotate_image, to_jpg, draw_histogram
+from webdaemon.camtools import (
+	estimate_next_exposure,
+	compute_crop_from_ring,
+	analyze_diffuser,
+	analyze_settleplate_agar,
+	analyze_white_paper,
+)
 from settings import settings
 
-blueprint = Blueprint("calibrate",__name__,url_prefix="/calibrate")
+blueprint = Blueprint("calibrate", __name__, url_prefix="/calibrate")
 
-@blueprint.route('/crop', methods=['GET'])
-def calibrate_crop():
-	# get parameters from settings
-	capture_settings = get_capture_settings()
 
-	# overwrite with new settings from post
-	capture_settings["cam_crop"] = None					# disable cropping to get the full frame
-	capture_settings["cam_hflip"] = False				
-	capture_settings["cam_vflip"] = True
-	capture_settings["cam_rotation"] = "cw"
-	capture_settings["cam_exposure"] = 10000
-	capture_settings["cam_gain"] = 1
-	capture_settings["led_ring"] = [255,128,64]
+def get_capture_settings(mode=None):
+	# deepcopy so temporary calibration adjustments never mutate saved settings
+	capture_settings = copy.deepcopy(settings['camera']['_default'])
+	pending = session.get('capture_settings', {})
+	capture_settings.update(copy.deepcopy(pending.get('_default', {})))
+	if mode:
+		capture_settings.update(copy.deepcopy(settings['camera'].get(mode, {})))
+		capture_settings.update(copy.deepcopy(pending.get(mode, {})))
+	return capture_settings
 
-	# request image
-	success, image = get_auto_exposed(capture_settings)
 
-	if not success:
-		return jsonify({"error": "Failed to capture image"}), 500
-	
-	# get image size
-	h,w = image.shape[0:2]
-	ref = min(h, w)
+def _get_led_off():
+	illum_type = settings._data.get('illumination', {}).get('type', 'neopixel')
+	return False if illum_type == 'gpio' else [0, 0, 0]
 
-	# process image
-	outer_x, outer_y, outer_r, image = find_circle(image, inward=True, line_color=(0, 255, 255))
 
-	# calculate crop rectangle based on outer circle
-	crop_x = int(max(0, outer_x*ref - outer_r*ref))
-	crop_y = int(max(0, outer_y*ref - outer_r*ref))
-	crop_w = int(min(w, outer_x*ref + outer_r*ref) - crop_x)
-	crop_h = int(min(h, outer_y*ref + outer_r*ref) - crop_y)
-	# align crop to 8 pixel stride
-	crop_x = int(floor(crop_x / 8) * 8)
-	crop_y = int(floor(crop_y / 8) * 8)
-	crop_w = int(ceil(crop_w / 8) * 8)
-	crop_h = int(ceil(crop_h / 8) * 8)
-	# store crop rectangle in session
-	if 'capture_settings' not in session:
-		session['capture_settings'] = {}
-	if '_default' not in session['capture_settings']:
-		session['capture_settings']['_default'] = {}
-	session['capture_settings']['_default']['cam_crop'] = [crop_x, crop_y, crop_w, crop_h]	
+def _get_led_value(kind: str):
+	illum_cfg = settings._data.get('illumination', {})
+	if illum_cfg.get('type') == 'gpio':
+		return True
+	mode_key = 'settleplate' if kind == 'ring' else 'plate'
+	val = settings['camera'].get(mode_key, {}).get(f'led_{kind}')
+	if not val or isinstance(val, bool):
+		default_rgb = [255, 128, 32] if kind == 'ring' else [255, 112, 17]
+		val = illum_cfg.get('neopixel', {}).get(f'color_{kind}', default_rgb)
+	return copy.deepcopy(val)
 
-	image = draw_circle(image, outer_x, outer_y, outer_r, color=(255,0,0))
-	image = draw_rectangle(image, crop_x/ref, crop_y/ref, crop_w/ref, crop_h/ref)
 
-	return image_response(image)
+def _encode_preview_data_uri(vis_image: np.ndarray, max_dim: int = 1200) -> str:
+	h, w = vis_image.shape[:2]
+	if max(h, w) > max_dim:
+		scale = max_dim / float(max(h, w))
+		preview = cv2.resize(vis_image, (int(round(w * scale)), int(round(h * scale))))
+	else:
+		preview = vis_image
+	jpg_bytes = to_jpg(preview)
+	encoded = base64.b64encode(jpg_bytes).decode('ascii')
+	return f"data:image/jpeg;base64,{encoded}"
 
-@blueprint.route('/mask', methods=['GET'])
-def calibrate_mask():
-	# get parameters
-	mode = request.args.get('mode', None)
-	capture_settings = get_capture_settings(mode)
 
-	# take image with auto exposure
-	success, image = get_auto_exposed(capture_settings)
+def _set_session_settings(section: str, updates: dict):
+	cal = session.get('capture_settings')
+	if not isinstance(cal, dict):
+		cal = {}
+	sec = cal.get(section, {})
+	sec.update(copy.deepcopy(updates))
+	cal[section] = sec
+	session['capture_settings'] = cal
+	session.modified = True
+	return copy.deepcopy(sec)
 
-	if not success:
-		return jsonify({"error": "Failed to capture image"}), 500
-	
-	# process image
-	crop_mask_cx, crop_mask_cy, crop_mask_cr, image = find_circle(image, inward=False, line_color=(0, 255, 255), min_radius=0.25)
 
-	image = draw_circle(image, crop_mask_cx, crop_mask_cy, crop_mask_cr, color=(255,0,0))
+def _capture_image(capture_settings: dict, apply_rotation: bool = True) -> np.ndarray:
+	success, image = hwlayer.client.capture_image(capture_settings)
+	if not success or not isinstance(image, np.ndarray):
+		raise RuntimeError(f"Failed to capture image: {image}")
+	if apply_rotation:
+		image = rotate_image(image, capture_settings)
+	return image
 
-	# store mask parameters in session
-	if 'capture_settings' not in session:
-		session['capture_settings'] = {}
-	if mode not in session['capture_settings']:
-		session['capture_settings'][mode] = {}
-	session['capture_settings'][mode]['crop_mask_cx'] = crop_mask_cx
-	session['capture_settings'][mode]['crop_mask_cy'] = crop_mask_cy
-	session['capture_settings'][mode]['crop_mask_cr'] = crop_mask_cr
-			
-	return image_response(image)
 
-# get max exposure without overexposure
-@blueprint.route('/exposure', methods=['GET'])
-def camera_exposure():
-	# get parameters from settings
-	mode = request.args.get('mode', None)
-	capture_settings = get_capture_settings(mode)
+def _saturation_pct(image: np.ndarray) -> float:
+	if len(image.shape) == 3:
+		return float(np.mean(np.any(image >= 250, axis=2))) * 100.0
+	return float(np.mean(image >= 250)) * 100.0
 
-	# request image
-	success, image = get_auto_exposed(capture_settings, fine_tune=True)
 
-	# get image size
-	h,w = image.shape[0:2]
-	ref = min(h, w)
-
-	if not success:
-		return jsonify({"error": "Failed to capture image"}), 500
-
-	# store exposure in session
-	if 'capture_settings' not in session:
-		session['capture_settings'] = {}
-	if mode not in session['capture_settings']:
-		session['capture_settings'][mode] = {}
-	session['capture_settings'][mode]["cam_exposure"] = capture_settings["cam_exposure"]
-
-	mask = gen_mask()
-
-# calibrate white balance
-@blueprint.route('/whitebalance', methods=['GET'])
-def camera_whitebalance():
-	# get parameters from settings
-	mode = request.args.get('mode', None)
-	capture_settings = get_capture_settings(mode)
-
-	# request image
-	success, image = get_auto_exposed(capture_settings, fine_tune=True, max_exposure=0.8)
-
-	if not success:
-		return jsonify({"error": "Failed to capture image"}), 500
-
-	# compute white balance gains
-	result = compute_white_balance_and_gamma(image, lower_threshold=20, upper_threshold=240)
-	wb_red = round(result["linear_gains"]["R"] * capture_settings["cam_wb"][0], 2)
-	wb_blue = round(result["linear_gains"]["B"] * capture_settings["cam_wb"][1], 2)
-
-	# store white balance in session
-	if 'capture_settings' not in session:
-		session['capture_settings'] = {}
-	if mode not in session['capture_settings']:
-		session['capture_settings']['_default'] = {}
-	session['capture_settings']['_default']["cam_wb"] = [wb_red, wb_blue]
-
-	return jsonify({"cam_wb": [wb_red, wb_blue]})
-
-@blueprint.route('/', methods=['get'])
+@blueprint.route('/', methods=['GET'])
 def calibration_wizard():
 	if 'capture_settings' not in session:
 		session['capture_settings'] = {}
 	return render_template('calibrate.html')
 
-@blueprint.route('/data', methods=['get'])
+
+@blueprint.route('/reset', methods=['POST'])
+def calibrate_reset():
+	session['capture_settings'] = {}
+	session.modified = True
+	return jsonify({"ok": True})
+
+
+@blueprint.route('/data', methods=['GET'])
 def get_calibration_data():
-	mode = request.args.get('mode', None)
-	return jsonify(get_capture_settings(mode))
+	base_old = copy.deepcopy(settings['camera'].get('_default', {}))
+	sp_raw = copy.deepcopy(settings['camera'].get('settleplate', {}))
+	pl_raw = copy.deepcopy(settings['camera'].get('plate', {}))
+	return jsonify({
+		"pending": copy.deepcopy(session.get('capture_settings', {})),
+		"old": {
+			"_default": base_old,
+			"settleplate": {**base_old, **sp_raw},
+			"plate": {**base_old, **pl_raw},
+		},
+		"old_explicit": {
+			"_default": list(base_old.keys()),
+			"settleplate": list(sp_raw.keys()),
+			"plate": list(pl_raw.keys()),
+		},
+		"current": {
+			"_default": get_capture_settings(),
+			"settleplate": get_capture_settings("settleplate"),
+			"plate": get_capture_settings("plate"),
+		},
+	})
 
-def get_auto_exposed(settings, mask=None, max_attempts=5, fine_tune=False, percentile=99.8, max_exposure=0.95):
-	# request image and adjust exposure if overexposed
-	for i in range(max_attempts):
-		success, image = hwlayer.client.capture_image(settings)
-		# image = mask_image(image, settings) if mask is None else mask_image(image, mask)
-		if not success:
-			return jsonify({
-      		"error": "Could not capture image",
-      		"message": "Something went wrong on our end."
-   		}), 500
-		elif is_overexposed(image, percentile=percentile, threshold=max_exposure):
-			current_app.logger.warning(f"Captured image is overexposed, retrying ({i+1}/3)")
-			settings["cam_exposure"] //= 4  # reduce exposure by 75%
-		else:
+
+@blueprint.route('/crop', methods=['POST'])
+def calibrate_crop():
+	try:
+		capture_settings = get_capture_settings()
+		capture_settings["cam_crop"] = None
+		capture_settings["led_top"] = _get_led_off()
+		capture_settings["led_ring"] = _get_led_value("ring")
+		capture_settings["cam_exposure"] = 12500
+		capture_settings["cam_gain"] = capture_settings.get("cam_gain", 1.0)
+
+		raw_image = None
+		for attempt in range(3):
+			raw_image = _capture_image(capture_settings, apply_rotation=False)
+			sat_pct = _saturation_pct(raw_image)
+			p995 = float(np.percentile(raw_image, 99.5))
+			cur_exp = int(capture_settings["cam_exposure"])
+			if attempt < 2:
+				if sat_pct > 3.0 and cur_exp > 1000:
+					capture_settings["cam_exposure"] = max(1000, cur_exp // 2)
+					continue
+				if p995 < 120.0 and cur_exp < 500000:
+					capture_settings["cam_exposure"] = min(1000000, cur_exp * 2)
+					continue
 			break
-	if fine_tune:
-		exposure_factor = get_exposure_factor(image, percentile=percentile, target_max=max_exposure)
-		settings["cam_exposure"] = int(settings["cam_exposure"] * exposure_factor)
-		success, image = hwlayer.client.capture_image(settings)
 
-	return success, image
+		vis_raw = raw_image.copy()
+		result = compute_crop_from_ring(
+			raw_image,
+			rotation=capture_settings.get("cam_rotation", "none"),
+			min_radius=0.2,
+			vis_image=vis_raw,
+		)
+		vis_rot = rotate_image(vis_raw, capture_settings)
+		_set_session_settings("_default", result)
 
-def get_capture_settings(mode=None):
-	# get default camera settings
-	capture_settings = settings['camera']['_default']
-	# apply temporary overrides from session if available
-	capture_settings.update(session.get('capture_settings', {}).get("_default", {}))
-	if mode:
-		# apply mode-specific overrides from settings and session if available
-		capture_settings.update(settings['camera'].get(mode, {}))
-		capture_settings.update(session.get('capture_settings', {}).get(mode, {}))
-	return capture_settings
+		return jsonify({
+			"ok": True,
+			"section": "_default",
+			"settings": result,
+			"metrics": {
+				"exposure_us": int(capture_settings["cam_exposure"]),
+				"raw_shape": [int(raw_image.shape[0]), int(raw_image.shape[1])],
+			},
+			"image": _encode_preview_data_uri(vis_rot),
+		})
+	except Exception as e:
+		current_app.logger.error(f"Calibration step 1 (crop) failed: {e}")
+		return jsonify({"ok": False, "error": str(e)}), 500
 
-def image_response(image):
-	image_jpg = to_jpg(image)
-	resp = make_response(image_jpg)
-	resp.headers.set('Content-Type', 'image/jpeg')
-	resp.cache_control.no_cache = True
-	resp.cache_control.must_revalidate = True
-	resp.cache_control.max_age = 5
-	resp.last_modified = datetime.now()
-	return resp
+
+@blueprint.route('/diffuser', methods=['POST'])
+def calibrate_diffuser():
+	try:
+		capture_settings = get_capture_settings("settleplate")
+		capture_settings["led_top"] = _get_led_off()
+		capture_settings["led_ring"] = _get_led_value("ring")
+		capture_settings["cam_exposure"] = 12500
+
+		image = None
+		prev_sample = None
+		for attempt in range(4):
+			image = _capture_image(capture_settings, apply_rotation=True)
+			cur_exp = int(capture_settings["cam_exposure"])
+			peak = float(np.percentile(image, 99.5)) / 255.0
+			sat_pct = _saturation_pct(image)
+			if 0.65 <= peak <= 0.90 and sat_pct < 3.0:
+				break
+			if attempt < 3:
+				next_exp = estimate_next_exposure(
+					cur_exp, peak, 0.78, saturation_pct=sat_pct, prev_sample=prev_sample
+				)
+				if sat_pct < 5.0 and peak < 0.97:
+					prev_sample = (cur_exp, peak)
+				if next_exp == cur_exp:
+					break
+				capture_settings["cam_exposure"] = next_exp
+
+		res = None
+		for it in range(3):
+			if it > 0:
+				image = _capture_image(capture_settings, apply_rotation=True)
+			res = analyze_diffuser(image, capture_settings["cam_wb"])
+			capture_settings["cam_wb"] = res["cam_wb"]
+			if res["wb_error"] < 0.02:
+				break
+
+		if res["wb_error"] >= 0.02:
+			image = _capture_image(capture_settings, apply_rotation=True)
+
+		vis_image = image.copy()
+		res = analyze_diffuser(image, capture_settings["cam_wb"], vis_image=vis_image)
+		vis_image = draw_histogram(vis_image, source=image)
+
+		step2_settings = {
+			"crop_mask_cx": res["crop_mask_cx"],
+			"crop_mask_cy": res["crop_mask_cy"],
+			"crop_mask_cr": res["crop_mask_cr"],
+			"cam_wb": res["cam_wb"],
+		}
+		_set_session_settings("settleplate", step2_settings)
+
+		return jsonify({
+			"ok": True,
+			"section": "settleplate",
+			"settings": step2_settings,
+			"metrics": {
+				"mean_rgb": res["mean_rgb"],
+				"wb_error": res["wb_error"],
+				"exposure_us": int(capture_settings["cam_exposure"]),
+				"pixel_count": res["pixel_count"],
+			},
+			"image": _encode_preview_data_uri(vis_image),
+		})
+	except Exception as e:
+		current_app.logger.error(f"Calibration step 2 (diffuser) failed: {e}")
+		return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@blueprint.route('/settleplate', methods=['POST'])
+def calibrate_settleplate():
+	try:
+		body = request.get_json(silent=True) or {}
+		target_brightness = float(np.clip(float(body.get("target_brightness", 0.25)), 0.05, 0.85))
+
+		capture_settings = get_capture_settings("settleplate")
+		capture_settings["led_top"] = _get_led_off()
+		capture_settings["led_ring"] = _get_led_value("ring")
+		diffuser_cr = capture_settings.get("crop_mask_cr", 0.43)
+
+		image = None
+		res = None
+		prev_sample = None
+		iterations = 0
+		needs_capture = True
+		for it in range(6):
+			iterations = it + 1
+			image = _capture_image(capture_settings, apply_rotation=True)
+			needs_capture = False
+			cur_exp = int(capture_settings["cam_exposure"])
+			res = analyze_settleplate_agar(image, max_radius=diffuser_cr)
+			if abs(res["brightness"] - target_brightness) <= 0.015 and res["saturation_pct"] < 5.0:
+				break
+			next_exp = estimate_next_exposure(
+				cur_exp, res["brightness"], target_brightness,
+				saturation_pct=res["saturation_pct"], prev_sample=prev_sample,
+			)
+			if res["saturation_pct"] < 5.0 and res["brightness"] < 0.97:
+				prev_sample = (cur_exp, res["brightness"])
+			if next_exp == cur_exp:
+				break
+			capture_settings["cam_exposure"] = next_exp
+			needs_capture = True
+
+		if needs_capture:
+			image = _capture_image(capture_settings, apply_rotation=True)
+
+		vis_image = image.copy()
+		res = analyze_settleplate_agar(image, max_radius=diffuser_cr, vis_image=vis_image)
+		vis_image = draw_histogram(vis_image, source=image)
+		section_settings = _set_session_settings("settleplate", {
+			"cam_exposure": int(capture_settings["cam_exposure"]),
+		})
+
+		return jsonify({
+			"ok": True,
+			"section": "settleplate",
+			"settings": section_settings,
+			"metrics": {
+				"agar_brightness_pct": round(res["brightness"] * 100.0, 1),
+				"target_brightness_pct": round(target_brightness * 100.0, 1),
+				"agar_circle": [res["agar_cx"], res["agar_cy"], res["agar_cr"]],
+				"saturation_pct": res["saturation_pct"],
+				"iterations": iterations,
+			},
+			"image": _encode_preview_data_uri(vis_image),
+		})
+	except Exception as e:
+		current_app.logger.error(f"Calibration step 3 (settleplate) failed: {e}")
+		return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@blueprint.route('/plate', methods=['POST'])
+def calibrate_plate():
+	try:
+		body = request.get_json(silent=True) or {}
+		target_brightness = float(np.clip(float(body.get("target_brightness", 0.90)), 0.50, 0.96))
+
+		capture_settings = get_capture_settings("plate")
+		capture_settings["led_ring"] = _get_led_off()
+		capture_settings["led_top"] = _get_led_value("top")
+		max_radius = get_capture_settings().get("crop_mask_cr", 0.5)
+
+		image = None
+		res = None
+		needs_capture = True
+
+		# Phase 4a: move white paper into an unsaturated brightness band for reliable WB
+		prev_sample = None
+		for _ in range(4):
+			image = _capture_image(capture_settings, apply_rotation=True)
+			needs_capture = False
+			cur_exp = int(capture_settings["cam_exposure"])
+			res = analyze_white_paper(image, capture_settings["cam_wb"], max_radius=max_radius)
+			if res["wb_valid"] and 0.40 <= res["brightness"] <= 0.85:
+				break
+			next_exp = estimate_next_exposure(
+				cur_exp, res["brightness"], 0.75,
+				saturation_pct=res["saturation_pct"], prev_sample=prev_sample,
+			)
+			if res["saturation_pct"] < 5.0 and res["brightness"] < 0.97:
+				prev_sample = (cur_exp, res["brightness"])
+			if next_exp == cur_exp:
+				break
+			capture_settings["cam_exposure"] = next_exp
+			needs_capture = True
+
+		# Phase 4b: converge white balance gains on unsaturated paper
+		for _ in range(3):
+			if needs_capture:
+				image = _capture_image(capture_settings, apply_rotation=True)
+				res = analyze_white_paper(image, capture_settings["cam_wb"], max_radius=max_radius)
+				needs_capture = False
+			if not res["wb_valid"]:
+				break
+			capture_settings["cam_wb"] = res["cam_wb"]
+			needs_capture = True
+			if res["wb_error"] < 0.02:
+				break
+
+		# Phase 4c: converge paper exposure to target brightness (default 90%)
+		prev_sample = None
+		for _ in range(5):
+			if needs_capture:
+				image = _capture_image(capture_settings, apply_rotation=True)
+				res = analyze_white_paper(image, capture_settings["cam_wb"], max_radius=max_radius)
+				needs_capture = False
+			cur_exp = int(capture_settings["cam_exposure"])
+			if abs(res["brightness"] - target_brightness) <= 0.015 and res["saturation_pct"] < 5.0:
+				break
+			next_exp = estimate_next_exposure(
+				cur_exp, res["brightness"], target_brightness,
+				saturation_pct=res["saturation_pct"], prev_sample=prev_sample,
+			)
+			if res["saturation_pct"] < 5.0 and res["brightness"] < 0.97:
+				prev_sample = (cur_exp, res["brightness"])
+			if next_exp == cur_exp:
+				break
+			capture_settings["cam_exposure"] = next_exp
+			needs_capture = True
+
+		if needs_capture:
+			image = _capture_image(capture_settings, apply_rotation=True)
+
+		vis_image = image.copy()
+		res = analyze_white_paper(image, capture_settings["cam_wb"], max_radius=max_radius, vis_image=vis_image)
+		vis_image = draw_histogram(vis_image, source=image)
+		plate_settings = _set_session_settings("plate", {
+			"cam_wb": copy.deepcopy(capture_settings["cam_wb"]),
+			"cam_exposure": int(capture_settings["cam_exposure"]),
+		})
+
+		return jsonify({
+			"ok": True,
+			"section": "plate",
+			"settings": plate_settings,
+			"metrics": {
+				"paper_brightness_pct": round(res["brightness"] * 100.0, 1),
+				"target_brightness_pct": round(target_brightness * 100.0, 1),
+				"mean_rgb": res["mean_rgb"],
+				"wb_error": res["wb_error"],
+				"saturation_pct": res["saturation_pct"],
+				"rect": res["rect"],
+			},
+			"image": _encode_preview_data_uri(vis_image),
+		})
+	except Exception as e:
+		current_app.logger.error(f"Calibration step 4 (plate) failed: {e}")
+		return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@blueprint.route('/save', methods=['POST'])
+def calibrate_save():
+	cal = session.get('capture_settings', {})
+	if not cal:
+		return jsonify({"ok": False, "error": "No calibration settings in session."}), 400
+
+	try:
+		cam_cfg = copy.deepcopy(settings['camera'])
+		for section, values in cal.items():
+			if not isinstance(cam_cfg.get(section), dict):
+				cam_cfg[section] = {}
+			cam_cfg[section].update(copy.deepcopy(values))
+
+		settings['camera'] = cam_cfg
+		backup_path = settings.save()
+		saved_copy = copy.deepcopy(cal)
+		session['capture_settings'] = {}
+		session.modified = True
+
+		return jsonify({
+			"ok": True,
+			"saved_file": os.path.basename(settings._filepath),
+			"backup_file": os.path.basename(backup_path),
+			"saved": saved_copy,
+		})
+	except Exception as e:
+		current_app.logger.error(f"Saving calibration settings failed: {e}")
+		return jsonify({"ok": False, "error": str(e)}), 500
