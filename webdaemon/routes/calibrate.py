@@ -29,6 +29,19 @@ def get_capture_settings(mode=None):
 	return capture_settings
 
 
+def _get_baseline_wb(mode: str) -> list:
+	saved_mode = settings['camera'].get(mode, {})
+	saved_def = settings['camera'].get('_default', {})
+	wb = saved_mode.get('cam_wb') or saved_def.get('cam_wb') or [2.0, 2.0]
+	try:
+		wb_r, wb_b = float(wb[0]), float(wb[1])
+		if 0.8 <= wb_r <= 5.0 and 0.8 <= wb_b <= 5.0:
+			return [round(wb_r, 2), round(wb_b, 2)]
+	except (TypeError, ValueError, IndexError):
+		pass
+	return [2.0, 2.0]
+
+
 def _get_led_off():
 	illum_type = settings._data.get('illumination', {}).get('type', 'neopixel')
 	return False if illum_type == 'gpio' else [0, 0, 0]
@@ -180,48 +193,100 @@ def calibrate_diffuser():
 		capture_settings = get_capture_settings("settleplate")
 		capture_settings["led_top"] = _get_led_off()
 		capture_settings["led_ring"] = _get_led_value("ring")
+		capture_settings["cam_wb"] = [2.0, 2.0]
 		capture_settings["cam_exposure"] = 12500
 
 		image = None
-		prev_sample = None
-		for attempt in range(4):
-			image = _capture_image(capture_settings, apply_rotation=True)
-			cur_exp = int(capture_settings["cam_exposure"])
-			peak = float(np.percentile(image, 99.5)) / 255.0
-			sat_pct = _saturation_pct(image)
-			if 0.65 <= peak <= 0.90 and sat_pct < 3.0:
-				break
-			if attempt < 3:
-				next_exp = estimate_next_exposure(
-					cur_exp, peak, 0.78, saturation_pct=sat_pct, prev_sample=prev_sample
-				)
-				if sat_pct < 5.0 and peak < 0.97:
-					prev_sample = (cur_exp, peak)
-				if next_exp == cur_exp:
-					break
-				capture_settings["cam_exposure"] = next_exp
-
 		res = None
-		for it in range(3):
-			if it > 0:
-				image = _capture_image(capture_settings, apply_rotation=True)
-			res = analyze_diffuser(image, capture_settings["cam_wb"])
-			capture_settings["cam_wb"] = res["cam_wb"]
-			if res["wb_error"] < 0.02:
-				break
+		prev_sample = None
+		needs_capture = True
 
-		if res["wb_error"] >= 0.02:
+		# Phase 2a: adjust exposure so diffuser ring is strictly unsaturated across all channels inside [0.55, 0.85]
+		for _ in range(6):
+			image = _capture_image(capture_settings, apply_rotation=True)
+			needs_capture = False
+			cur_exp = int(capture_settings["cam_exposure"])
+			res = analyze_diffuser(image, capture_settings["cam_wb"])
+			peak = res["ring_peak"]
+			sat_pct = res["saturation_pct"]
+			if 0.55 <= peak <= 0.85 and sat_pct < 0.5:
+				break
+			next_exp = estimate_next_exposure(
+				cur_exp, peak, 0.72,
+				saturation_pct=max(sat_pct, 10.0) if sat_pct >= 0.5 else 0.0,
+				prev_sample=prev_sample, min_exp=200,
+			)
+			if sat_pct < 0.5 and peak < 0.95:
+				prev_sample = (cur_exp, peak)
+			if next_exp == cur_exp:
+				break
+			capture_settings["cam_exposure"] = next_exp
+			needs_capture = True
+
+		# Phase 2b: converge ring-LED white balance with zero channel saturation
+		for _ in range(6):
+			if needs_capture:
+				image = _capture_image(capture_settings, apply_rotation=True)
+				res = analyze_diffuser(image, capture_settings["cam_wb"])
+				needs_capture = False
+			if res["saturation_pct"] >= 0.5 or res["ring_peak"] >= 0.90:
+				cur_exp = int(capture_settings["cam_exposure"])
+				next_exp = estimate_next_exposure(
+					cur_exp, res["ring_peak"], 0.72,
+					saturation_pct=max(res["saturation_pct"], 10.0), min_exp=200,
+				)
+				if next_exp != cur_exp:
+					capture_settings["cam_exposure"] = next_exp
+					needs_capture = True
+					continue
+			elif res["ring_peak"] < 0.35:
+				cur_exp = int(capture_settings["cam_exposure"])
+				next_exp = estimate_next_exposure(
+					cur_exp, res["ring_peak"], 0.72,
+					saturation_pct=0.0, min_exp=200,
+				)
+				if next_exp != cur_exp:
+					capture_settings["cam_exposure"] = next_exp
+					needs_capture = True
+					continue
+			if not res["wb_valid"]:
+				break
+			prev_wb = list(capture_settings["cam_wb"])
+			capture_settings["cam_wb"] = res["cam_wb"]
+			if res["wb_error"] < 0.02 or capture_settings["cam_wb"] == prev_wb:
+				break
+			needs_capture = True
+
+		if needs_capture:
 			image = _capture_image(capture_settings, apply_rotation=True)
 
 		vis_image = image.copy()
 		res = analyze_diffuser(image, capture_settings["cam_wb"], vis_image=vis_image)
+		if not res["wb_valid"] or res["saturation_pct"] >= 5.0:
+			cur_exp = int(capture_settings["cam_exposure"])
+			rgb = res["ring_median_rgb"]
+			if res["saturation_pct"] >= 5.0:
+				raise ValueError(
+					f"Diffuser ring remained overexposed at {cur_exp} us "
+					f"(saturation {res['saturation_pct']}%, channel sat {res['channel_saturation_pct']}%, median RGB {rgb})."
+				)
+			if min(rgb) <= 15 and res["ring_peak"] >= 0.35:
+				raise ValueError(
+					f"Diffuser ring is missing one or more color channels for white balance "
+					f"(median RGB {rgb} at {cur_exp} us). Check ring LED color and camera white balance."
+				)
+			raise ValueError(
+				f"Insufficient non-saturated diffuser pixels ({res['pixel_count']}) for white balance "
+				f"(ring peak {round(res['ring_peak'] * 100.0, 1)}%, saturation {res['saturation_pct']}%, median RGB {rgb})."
+			)
+
 		vis_image = draw_histogram(vis_image, source=image)
 
 		step2_settings = {
 			"crop_mask_cx": res["crop_mask_cx"],
 			"crop_mask_cy": res["crop_mask_cy"],
 			"crop_mask_cr": res["crop_mask_cr"],
-			"cam_wb": res["cam_wb"],
+			"cam_wb": copy.deepcopy(capture_settings["cam_wb"]),
 		}
 		_set_session_settings("settleplate", step2_settings)
 
@@ -232,6 +297,8 @@ def calibrate_diffuser():
 			"metrics": {
 				"mean_rgb": res["mean_rgb"],
 				"wb_error": res["wb_error"],
+				"saturation_pct": res["saturation_pct"],
+				"channel_saturation_pct": res["channel_saturation_pct"],
 				"exposure_us": int(capture_settings["cam_exposure"]),
 				"pixel_count": res["pixel_count"],
 			},
@@ -314,6 +381,7 @@ def calibrate_plate():
 		capture_settings = get_capture_settings("plate")
 		capture_settings["led_ring"] = _get_led_off()
 		capture_settings["led_top"] = _get_led_value("top")
+		capture_settings["cam_wb"] = _get_baseline_wb("plate")
 		max_radius = get_capture_settings().get("crop_mask_cr", 0.5)
 
 		image = None
@@ -327,25 +395,36 @@ def calibrate_plate():
 			needs_capture = False
 			cur_exp = int(capture_settings["cam_exposure"])
 			res = analyze_white_paper(image, capture_settings["cam_wb"], max_radius=max_radius)
+			level = max(res["brightness"], res["max_channel"])
 			if res["wb_valid"] and 0.40 <= res["brightness"] <= 0.85:
 				break
 			next_exp = estimate_next_exposure(
-				cur_exp, res["brightness"], 0.75,
+				cur_exp, level, 0.75,
 				saturation_pct=res["saturation_pct"], prev_sample=prev_sample,
 			)
-			if res["saturation_pct"] < 5.0 and res["brightness"] < 0.97:
-				prev_sample = (cur_exp, res["brightness"])
+			if res["saturation_pct"] < 5.0 and level < 0.97:
+				prev_sample = (cur_exp, level)
 			if next_exp == cur_exp:
 				break
 			capture_settings["cam_exposure"] = next_exp
 			needs_capture = True
 
 		# Phase 4b: converge white balance gains on unsaturated paper
-		for _ in range(3):
+		for _ in range(5):
 			if needs_capture:
 				image = _capture_image(capture_settings, apply_rotation=True)
 				res = analyze_white_paper(image, capture_settings["cam_wb"], max_radius=max_radius)
 				needs_capture = False
+			if res["max_channel"] >= 0.94 or res["saturation_pct"] >= 5.0:
+				cur_exp = int(capture_settings["cam_exposure"])
+				next_exp = estimate_next_exposure(
+					cur_exp, max(res["brightness"], res["max_channel"]), 0.75,
+					saturation_pct=max(res["saturation_pct"], 10.0),
+				)
+				if next_exp != cur_exp:
+					capture_settings["cam_exposure"] = next_exp
+					needs_capture = True
+					continue
 			if not res["wb_valid"]:
 				break
 			capture_settings["cam_wb"] = res["cam_wb"]

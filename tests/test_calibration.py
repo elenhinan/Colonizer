@@ -33,11 +33,14 @@ if 'hwlayer' not in sys.modules:
 
 from settings import Settings, settings  # noqa: E402
 from webdaemon.camtools import (  # noqa: E402
+	_wb_gains,
 	analyze_diffuser,
 	analyze_settleplate_agar,
 	analyze_white_paper,
 	compute_crop_from_ring,
 	estimate_next_exposure,
+	find_circle,
+	find_rectangle,
 )
 from webdaemon.imagetools import draw_circle, draw_rectangle, rotate_image  # noqa: E402
 
@@ -53,6 +56,14 @@ def _load_real_exposure_series(folder: str, exposures: list):
 	return series
 
 
+def _make_linear_scale_lut(scale: float) -> np.ndarray:
+	x = np.arange(256, dtype=np.float64) / 255.0
+	lin = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+	lin = np.clip(lin * scale, 0.0, 1.0)
+	srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1.0 / 2.4) - 0.055)
+	return np.clip(np.round(srgb * 255.0), 0, 255).astype(np.uint8)
+
+
 def _interpolate_exposure_image(series: dict, target_exp: int) -> np.ndarray:
 	"""Blend or scale adjacent real reference photos for continuous closed-loop simulation."""
 	exps = sorted(series.keys())
@@ -60,13 +71,10 @@ def _interpolate_exposure_image(series: dict, target_exp: int) -> np.ndarray:
 		return series[target_exp].copy()
 	if target_exp < exps[0]:
 		scale = float(target_exp) / float(exps[0])
-		# Approximate gamma-encoded scaling from lowest real capture
-		lin = np.power(series[exps[0]].astype(np.float64) / 255.0, 2.2) * scale
-		return np.clip(np.power(np.clip(lin, 0.0, 1.0), 1.0 / 2.2) * 255.0, 0, 255).astype(np.uint8)
+		return cv2.LUT(series[exps[0]], _make_linear_scale_lut(scale))
 	if target_exp > exps[-1]:
 		scale = float(target_exp) / float(exps[-1])
-		lin = np.power(series[exps[-1]].astype(np.float64) / 255.0, 2.2) * scale
-		return np.clip(np.power(np.clip(lin, 0.0, 1.0), 1.0 / 2.2) * 255.0, 0, 255).astype(np.uint8)
+		return cv2.LUT(series[exps[-1]], _make_linear_scale_lut(scale))
 	for lo, hi in zip(exps[:-1], exps[1:]):
 		if lo <= target_exp <= hi:
 			alpha = (np.log(target_exp) - np.log(lo)) / (np.log(hi) - np.log(lo))
@@ -90,19 +98,42 @@ def test_step1_crop_from_ring():
 
 def test_step2_diffuser(cam_crop):
 	x0, y0, cw, ch = cam_crop
-	for exp in [12500, 25000]:
+
+	def load_cropped(exp):
 		img_rot = cv2.imread(os.path.join(IMAGES_DIR, 'uncropped_ring_diffuser', f'{exp}.jpeg'))
 		raw = cv2.rotate(img_rot, cv2.ROTATE_90_COUNTERCLOCKWISE)
 		cx0 = min(x0, raw.shape[1] - cw)
-		cropped = cv2.rotate(raw[y0:y0 + ch, cx0:cx0 + cw], cv2.ROTATE_90_CLOCKWISE)
+		return cv2.rotate(raw[y0:y0 + ch, cx0:cx0 + cw], cv2.ROTATE_90_CLOCKWISE)
+
+	for exp in [12500, 25000]:
+		cropped = load_cropped(exp)
 		vis = cropped.copy()
 		res = analyze_diffuser(cropped, current_wb=[2.4, 2.4], vis_image=vis)
 		assert abs(res['crop_mask_cx'] - 0.489) < 0.015, res
 		assert abs(res['crop_mask_cy'] - 0.500) < 0.015, res
 		assert abs(res['crop_mask_cr'] - 0.430) < 0.015, res
+		assert res['wb_valid'] is True, res
 		assert res['pixel_count'] > 100000, res
 		assert 2.0 <= res['cam_wb'][0] <= 3.0 and 2.0 <= res['cam_wb'][1] <= 3.0, res
+		if exp == 12500:
+			assert res['saturation_pct'] == 0.0, res
+			assert res['channel_saturation_pct'] == [0.0, 0.0, 0.0], res
+			assert 0.70 <= res['ring_peak'] <= 0.88, res
 		print(f'2. Step 2 analyze_diffuser (exp={exp}) PASSED: {res}')
+
+	res_50 = analyze_diffuser(load_cropped(50000), current_wb=[2.4, 2.4])
+	assert res_50['saturation_pct'] > 40.0, res_50
+	assert res_50['ring_peak'] >= 0.98, res_50
+
+	# Monochromatic green diffuser ring must report wb_valid=False without slamming cam_wb to [8.0, 8.0]
+	base_125 = load_cropped(12500)
+	green_only = np.zeros_like(base_125)
+	green_only[:, :, 1] = np.clip(base_125[:, :, 1].astype(np.float64) * 1.4, 0, 255).astype(np.uint8)
+	green_only[:, :, 0] = np.where(base_125[:, :, 1] > 80, 1, 0).astype(np.uint8)
+	res_green = analyze_diffuser(green_only, current_wb=[2.4, 2.4])
+	assert res_green['wb_valid'] is False, res_green
+	assert res_green['cam_wb'] == [2.4, 2.4], res_green
+	print(f'2b. Step 2 saturation & green-only guard PASSED: 50ms_sat={res_50["saturation_pct"]}%, green_res={res_green}')
 	return res['crop_mask_cr']
 
 
@@ -207,13 +238,11 @@ def test_settings_save_and_backup():
 
 
 def _apply_wb_simulation(img: np.ndarray, cur_wb: list, ref_wb=(2.4, 2.4)) -> np.ndarray:
-	"""Simulate white-balance gain shift relative to ref_wb for multi-iteration WB convergence tests."""
-	r_scale = cur_wb[0] / ref_wb[0]
-	b_scale = cur_wb[1] / ref_wb[1]
-	out = img.astype(np.float64)
-	out[:, :, 0] *= b_scale
-	out[:, :, 2] *= r_scale
-	return np.clip(out, 0, 255).astype(np.uint8)
+	"""Simulate white-balance gain shift in linear light relative to ref_wb."""
+	out = img.copy()
+	out[:, :, 0] = cv2.LUT(out[:, :, 0], _make_linear_scale_lut(cur_wb[1] / ref_wb[1]))
+	out[:, :, 2] = cv2.LUT(out[:, :, 2], _make_linear_scale_lut(cur_wb[0] / ref_wb[0]))
+	return out
 
 
 def test_flask_wizard_routes():
@@ -236,7 +265,7 @@ def test_flask_wizard_routes():
 			sp_series = _load_real_exposure_series('uncropped_settleplate', [25000, 50000, 100000, 200000])
 			top_series = _load_real_exposure_series('cropped_top', [12500, 25000, 50000, 100000, 200000])
 
-			wizard_phase = {'mode': 'crop'}
+			wizard_phase = {'mode': 'crop', 'diffuser_gain': 1.0, 'green_only': False}
 
 			def fake_capture(cs):
 				exp = int(cs.get('cam_exposure', 50000))
@@ -257,11 +286,16 @@ def test_flask_wizard_routes():
 				if phase == 'crop':
 					return True, unrotate(_interpolate_exposure_image(ring_series, exp))
 				if phase == 'diffuser':
-					raw = unrotate(_interpolate_exposure_image(diff_series, exp))
+					eff_exp = max(200, int(round(exp * wizard_phase['diffuser_gain'])))
+					raw = unrotate(_interpolate_exposure_image(diff_series, eff_exp))
 					if crop is not None:
 						x0, y0, cw, ch = crop
 						x0 = min(x0, raw.shape[1] - cw)
 						raw = raw[y0:y0 + ch, x0:x0 + cw]
+					if wizard_phase['green_only']:
+						monogreen = np.zeros_like(raw)
+						monogreen[:, :, 1] = np.clip(raw[:, :, 1].astype(np.float64) * 1.4, 0, 255).astype(np.uint8)
+						return True, monogreen
 					# Inject synthetic slight WB offset relative to [2.4, 2.4] to exercise convergence
 					return True, _apply_wb_simulation(raw, wb, ref_wb=(2.4, 2.4))
 				if phase == 'settleplate':
@@ -349,8 +383,43 @@ def test_flask_wizard_routes():
 			assert r2.status_code == 200, r2.get_data(as_text=True)
 			d2 = r2.get_json()
 			assert d2['ok'] and d2['section'] == 'settleplate'
+			assert d2['metrics']['saturation_pct'] < 0.5, d2['metrics']
 			assert abs(d2['settings']['crop_mask_cr'] - 0.430) < 0.015
 			assert_histogram_box(decode_jpeg_uri(d2['image']), expected=True)
+
+			# Step 2a: overexposed diffuser recovery (4x brighter capture -> exposure backoff)
+			wizard_phase['diffuser_gain'] = 4.0
+			r2_over = client.post('/calibrate/diffuser')
+			wizard_phase['diffuser_gain'] = 1.0
+			assert r2_over.status_code == 200, r2_over.get_data(as_text=True)
+			d2_over = r2_over.get_json()
+			assert d2_over['ok']
+			assert d2_over['metrics']['exposure_us'] < 12500, d2_over['metrics']
+			assert d2_over['metrics']['saturation_pct'] < 0.5, d2_over['metrics']
+			assert d2_over['metrics']['wb_error'] < 0.05, d2_over['metrics']
+			assert 2.0 <= d2_over['settings']['cam_wb'][0] <= 3.0 and 2.0 <= d2_over['settings']['cam_wb'][1] <= 3.0, d2_over
+
+			# Step 2b: poisoned session WB [8.0, 8.0] recovery
+			with client.session_transaction() as sess:
+				sess['capture_settings']['settleplate']['cam_wb'] = [8.0, 8.0]
+			r2_rec = client.post('/calibrate/diffuser')
+			assert r2_rec.status_code == 200, r2_rec.get_data(as_text=True)
+			d2_rec = r2_rec.get_json()
+			assert d2_rec['ok']
+			assert d2_rec['metrics']['wb_error'] < 0.05, d2_rec['metrics']
+			assert 2.0 <= d2_rec['settings']['cam_wb'][0] <= 3.0 and 2.0 <= d2_rec['settings']['cam_wb'][1] <= 3.0, d2_rec
+			expected_valid_wb = copy.deepcopy(d2_rec['settings']['cam_wb'])
+
+			# Step 2c: monochromatic green diffuser returns clear error without corrupting session
+			wizard_phase['green_only'] = True
+			r2_green = client.post('/calibrate/diffuser')
+			wizard_phase['green_only'] = False
+			assert r2_green.status_code == 500, r2_green.get_data(as_text=True)
+			d2_green = r2_green.get_json()
+			assert d2_green['ok'] is False
+			assert 'missing one or more color channels' in d2_green['error'], d2_green
+			with client.session_transaction() as sess:
+				assert sess['capture_settings']['settleplate']['cam_wb'] == expected_valid_wb
 
 			# Step 3: /calibrate/settleplate
 			wizard_phase['mode'] = 'settleplate'
@@ -417,6 +486,245 @@ def test_flask_wizard_routes():
 				settings.load()
 
 
+def test_picamera_whitebalance_and_sync():
+	import logging as py_logging
+
+	class FakeRequest:
+		def __init__(self, meta):
+			self._meta = meta
+			self.released = False
+
+		def get_metadata(self):
+			return self._meta
+
+		def release(self):
+			self.released = True
+
+	class FakePicamera2:
+		@staticmethod
+		def set_logging(level=None, output=None):
+			pass
+
+		def __init__(self):
+			self.started = False
+			self.camera_properties = {'PixelArrayActiveAreas': [(0, 0, 4056, 3040)]}
+			self.sensor_resolution = (4056, 3040)
+			self.controls_history = []
+			self.configure_count = 0
+			self.requests = []
+
+		def create_still_configuration(self, main=None, lores=None, buffer_count=2):
+			return {
+				'main': {**(main or {}), 'size': (4056, 3040)},
+				'lores': dict(lores or {}),
+				'controls': {},
+				'transform': None,
+			}
+
+		def align_configuration(self, cfg):
+			pass
+
+		def configure(self, cfg):
+			self.configure_count += 1
+
+		def set_controls(self, ctrl):
+			self.controls_history.append(copy.deepcopy(ctrl))
+
+		def start(self):
+			self.started = True
+
+		def stop(self):
+			self.started = False
+
+		def capture_request(self):
+			return self.requests.pop(0)
+
+	class FakeTransform:
+		def __init__(self, hflip=False, vflip=False):
+			self.hflip = hflip
+			self.vflip = vflip
+
+	saved_modules = {}
+	stub_names = ['picamera2', 'libcamera', 'hwlayer.hwlog', 'hwlayer.picamera']
+	for name in stub_names:
+		if name in sys.modules:
+			saved_modules[name] = sys.modules[name]
+
+	try:
+		picam_mod = types.ModuleType('picamera2')
+		picam_mod.Picamera2 = FakePicamera2
+		sys.modules['picamera2'] = picam_mod
+
+		libcam_mod = types.ModuleType('libcamera')
+		libcam_mod.Transform = FakeTransform
+		ctrl_ns = types.SimpleNamespace(
+			ExposureTimeModeEnum=types.SimpleNamespace(Manual=1),
+			AnalogueGainModeEnum=types.SimpleNamespace(Manual=1),
+		)
+		libcam_mod.controls = ctrl_ns
+		sys.modules['libcamera'] = libcam_mod
+
+		hwlog_mod = types.ModuleType('hwlayer.hwlog')
+		hwlog_mod.logging = py_logging
+		sys.modules['hwlayer.hwlog'] = hwlog_mod
+
+		spec = importlib.util.spec_from_file_location(
+			'hwlayer.picamera',
+			os.path.join(REPO_ROOT, 'hwlayer', 'picamera.py'),
+		)
+		picam_impl = importlib.util.module_from_spec(spec)
+		sys.modules['hwlayer.picamera'] = picam_impl
+		spec.loader.exec_module(picam_impl)
+
+		cam = picam_impl.PiHQCamera2()
+		cam.set_exposure(12500)
+		cam.set_gain(1.0)
+		cam.set_whitebalance(8, 8)
+		assert cam._config['controls']['AwbEnable'] is False
+		cg = cam._config['controls']['ColourGains']
+		assert cg == (8.0, 8.0) and isinstance(cg, tuple)
+		assert isinstance(cg[0], float) and isinstance(cg[1], float)
+
+		# Stale ColourGains frame is rejected even when ExposureTime & AnalogueGain already match
+		stale_req = FakeRequest({'ExposureTime': 12500, 'AnalogueGain': 1.0, 'ColourGains': (2.4, 2.4)})
+		good_req = FakeRequest({'ExposureTime': 12500, 'AnalogueGain': 1.0, 'ColourGains': (8.0, 8.0)})
+		cam._cam.requests = [stale_req, good_req]
+		got = cam._get_request()
+		assert got is good_req
+		assert stale_req.released is True
+		assert good_req.released is False
+
+		# Redundant set_crop and set_flip with identical values must not set _config_changed
+		cam.set_crop((696, 0, 3040, 3040))
+		cam.set_flip(False, True)
+		assert cam._config_changed is True
+		cam.ready_cam()
+		assert cam._config_changed is False
+		prev_configures = cam._cam.configure_count
+		cam.set_crop([696, 0, 3040, 3040])
+		cam.set_flip(False, True)
+		assert cam._config_changed is False
+		cam.ready_cam()
+		assert cam._cam.configure_count == prev_configures
+		print('7. PiHQCamera2 white balance, sync & crop/flip guard PASSED')
+	finally:
+		for name in stub_names:
+			if name in saved_modules:
+				sys.modules[name] = saved_modules[name]
+			else:
+				sys.modules.pop(name, None)
+
+
+def test_mad_outlier_rejection():
+	# 1. Clean circle keeps all rays (0 gray outlier markings drawn)
+	img_rot = cv2.imread(os.path.join(IMAGES_DIR, 'uncropped_ring_diffuser', '12500.jpeg'))
+	cropped = img_rot[696:696 + 3040, 0:3040]
+	vis = cropped.copy()
+	cx, cy, cr = find_circle(
+		cropped,
+		inward=False,
+		min_radius=0.2,
+		line_color=(0, 255, 255),
+		outlier_color=(128, 128, 128),
+		vis_image=vis,
+	)
+	assert abs(cr - 0.430) < 0.015, (cx, cy, cr)
+	drawn = vis[np.any(vis != cropped, axis=2)]
+	assert len(drawn) > 0
+	assert not np.any(np.all(drawn == (128, 128, 128), axis=1)), 'Expected 0 MAD outliers on clean diffuser'
+
+	# 2. Corrupted circle with a bright ~30% inner wedge recovers inner ring edge (210 - 4 = 206 px) via LMedS + MAD
+	synth = np.zeros((600, 600, 3), dtype=np.uint8)
+	cv2.circle(synth, (300, 300), 210, (255, 255, 255), 8)
+	cv2.ellipse(synth, (300, 300), (140, 140), 0, -54, 54, (255, 255, 255), -1)
+	cv2.circle(synth, (300, 300), 40, (0, 0, 0), -1)
+	scx, scy, scr = find_circle(synth, inward=False, min_radius=0.1)
+	assert abs(scx - 0.5) < 0.005 and abs(scy - 0.5) < 0.005 and abs(scr - (206.0 / 600.0)) < 0.005, (scx, scy, scr)
+
+	# 3. Clean rectangle keeps all rays; heavy-glare 200000.jpeg recovers true -30.9 deg angle
+	clean_top = cv2.imread(os.path.join(IMAGES_DIR, 'cropped_top', '50000.jpeg'))
+	scale = 600.0 / float(max(clean_top.shape[:2]))
+	small_clean = cv2.resize(
+		clean_top,
+		(int(round(clean_top.shape[1] * scale)), int(round(clean_top.shape[0] * scale))),
+		interpolation=cv2.INTER_AREA,
+	)
+	vis_r = small_clean.copy()
+	_, _, rw, rh, ang_clean = find_rectangle(
+		small_clean,
+		inward=True,
+		min_radius=0.0,
+		max_radius=0.533,
+		line_color=(0, 255, 255),
+		outlier_color=(128, 128, 128),
+		vis_image=vis_r,
+	)
+	assert abs(rw - 0.456) < 0.02 and abs(rh - 0.470) < 0.02, (rw, rh, ang_clean)
+	assert abs(ang_clean - (-30.9)) < 1.5, ang_clean
+	drawn_r = vis_r[np.any(vis_r != small_clean, axis=2)]
+	assert len(drawn_r) > 0
+	assert not np.any(np.all(drawn_r == (128, 128, 128), axis=1)), 'Expected 0 MAD outliers on clean paper'
+
+	glare_top = cv2.imread(os.path.join(IMAGES_DIR, 'cropped_top', '200000.jpeg'))
+	small_glare = cv2.resize(
+		glare_top,
+		(int(round(glare_top.shape[1] * scale)), int(round(glare_top.shape[0] * scale))),
+		interpolation=cv2.INTER_AREA,
+	)
+	_, _, _, _, ang_glare = find_rectangle(small_glare, inward=True, min_radius=0.0, max_radius=0.533)
+	assert abs(ang_glare - (-30.9)) < 1.5, f'Glare rectangle angle drifted: {ang_glare}'
+	print(f'8. Iterative MAD outlier rejection PASSED (glare ang={ang_glare})')
+
+
+def test_gain_diffuser_wb_convergence():
+	gain_dir = os.path.join(IMAGES_DIR, 'gain_diffuser')
+	files = sorted(f for f in os.listdir(gain_dir) if f.endswith('.jpeg'))
+	assert len(files) >= 8, files
+
+	pts_wb = []
+	pts_rgb = []
+	for fname in files:
+		wb_r, wb_b = [float(x) for x in fname[:-5].split('_')]
+		img = cv2.imread(os.path.join(gain_dir, fname))
+		assert img is not None, fname
+		res = analyze_diffuser(img, current_wb=[wb_r, wb_b])
+		# Every 25 ms gain_diffuser capture saturates at least one channel in the bright ring core
+		assert res['saturation_pct'] > 30.0, (fname, res)
+		assert res['ring_peak'] >= 0.98, (fname, res)
+		if fname == '1.0_1.0.jpeg':
+			# [1.0, 1.0] crushes Red to <= 15 on the median ring via CCM while clipping Green
+			assert res['ring_median_rgb'][0] <= 15.0, res
+			assert res['channel_saturation_pct'][1] > 50.0, res
+			assert res['cam_wb'][0] > 1.5, res
+		if fname == '3.0_3.0.jpeg':
+			assert res['wb_valid'] is True, res
+			assert 2.3 <= res['cam_wb'][0] <= 2.7 and 2.1 <= res['cam_wb'][1] <= 2.5, res
+
+		pts_wb.append([wb_r, wb_b])
+		pts_rgb.append(res['mean_rgb'])
+
+	# Fit 2D polynomial response surface (wb_r, wb_b) -> (R, G, B) from the 8 real gain_diffuser photos
+	design = np.array([[1.0, r, b, r * r, r * b, b * b] for r, b in pts_wb], dtype=np.float64)
+	coef, _, _, _ = np.linalg.lstsq(design, np.array(pts_rgb, dtype=np.float64), rcond=None)
+
+	def sim_real_rgb(wr: float, wb: float) -> np.ndarray:
+		feat = np.array([1.0, wr, wb, wr * wr, wr * wb, wb * wb], dtype=np.float64)
+		return np.clip(feat @ coef, 0.0, 255.0)
+
+	for start in ([2.0, 2.0], [2.69, 2.7], [3.0, 3.0], [2.0, 1.5]):
+		wb = list(start)
+		err = 1.0
+		for _ in range(5):
+			r, g, b = sim_real_rgb(wb[0], wb[1])
+			bgr_px = np.array([[b, g, r]], dtype=np.float64)
+			wb, err = _wb_gains(bgr_px, wb)
+			if err < 0.02:
+				break
+		assert err < 0.02, f'start={start} did not converge in 5 steps: wb={wb}, err={err}'
+		assert 2.35 <= wb[0] <= 2.65 and 2.15 <= wb[1] <= 2.4, f'Unexpected white point from {start}: {wb}'
+	print('9. Real gain_diffuser WB sweep & closed-loop convergence PASSED')
+
+
 if __name__ == '__main__':
 	try:
 		# Verify draw_circle non-square fix too
@@ -430,6 +738,9 @@ if __name__ == '__main__':
 		test_step4_white_paper(step1_res['crop_mask_cr'])
 		test_settings_save_and_backup()
 		test_flask_wizard_routes()
+		test_picamera_whitebalance_and_sync()
+		test_mad_outlier_rejection()
+		test_gain_diffuser_wb_convergence()
 		print('\nALL CALIBRATION SUITE TESTS PASSED!')
 	finally:
 		settings._observer.stop()

@@ -119,36 +119,48 @@ def _find_shape(
    vis_image=None,
    min_radius: float = 0.4,
    max_radius: float = None,
-   outlier_ratio: float = 0.2,
+   outlier_sigma: float = 2.5,
+   max_outlier_iters: int = 10,
    outlier_color: tuple = (128, 128, 128),
 ):
-   """Shared two-pass ray-marching shape detector with outlier rejection and visualization."""
+   """Shared ray-marching shape detector with iterative MAD outlier rejection and visualization."""
    points, edge_points, ray_origins, h, w = _cast_radial_rays(
       image, num_rays, edge_threshold, blur_ksize, inward, min_radius, max_radius
    )
    if len(points) < min_points:
       raise ValueError(f"Fewer than {min_points} edge points detected; cannot fit {shape_name}.")
 
-   if outlier_ratio > 0.0 and len(points) > min_points:
-      num_keep = max(min_points, min(len(points), int(round(len(points) * (1.0 - outlier_ratio)))))
-   else:
-      num_keep = len(points)
+   ref = min(h, w)
+   min_tol = max(2.0, 0.002 * ref)
+   min_keep = max(min_points, (len(points) + 1) // 2)
+   refit = refit_fn if refit_fn is not None else (lambda pts, _m: fit_fn(pts))
 
-   model = fit_fn(points, num_keep)
+   model = fit_fn(points)
+   inlier_mask = np.ones(len(points), dtype=bool)
 
-   if num_keep < len(points):
-      residuals = residual_fn(points, model)
-      sort_order = np.argsort(residuals)
-      inlier_indices = set(sort_order[:num_keep])
-      inliers = points[sort_order[:num_keep]]
-      if refit_fn is not None:
-         model = refit_fn(inliers, model)
-      else:
-         model = fit_fn(inliers, len(inliers))
-   else:
-      inlier_indices = set(range(len(points)))
-      if refit_fn is not None:
-         model = refit_fn(points, model)
+   if outlier_sigma > 0.0 and len(points) > min_points:
+      seen_masks = {inlier_mask.tobytes()}
+      for _ in range(max_outlier_iters):
+         residuals = residual_fn(points, model)
+         r_in = residuals[inlier_mask]
+         med = float(np.median(r_in))
+         mad_sigma = 1.4826 * float(np.median(np.abs(r_in - med)))
+         threshold = max(med + outlier_sigma * mad_sigma, min_tol)
+         new_mask = residuals <= threshold
+         if int(np.count_nonzero(new_mask)) < min_keep:
+            order = np.argsort(residuals)
+            new_mask = np.zeros(len(points), dtype=bool)
+            new_mask[order[:min_keep]] = True
+         mask_key = new_mask.tobytes()
+         if mask_key in seen_masks:
+            inlier_mask = new_mask
+            break
+         seen_masks.add(mask_key)
+         inlier_mask = new_mask
+         model = refit(points[inlier_mask], model)
+
+   model = refit(points[inlier_mask], model)
+   inlier_indices = set(np.flatnonzero(inlier_mask).tolist())
 
    if vis_image is not None:
       _draw_rays(
@@ -164,7 +176,7 @@ def _find_shape(
    return model, h, w
 
 
-def _fit_circle(pts, _trim_keep=None):
+def _fit_circle(pts, _prev_model=None):
    """Algebraic least-squares circle fit returning (cx, cy, cr)."""
    # (x - cx)^2 + (y - cy)^2 = cr^2
    # Expands to: 2*cx*x + 2*cy*y + (cr^2 - cx^2 - cy^2) = x^2 + y^2
@@ -184,6 +196,48 @@ def _circle_residuals(pts, model):
    return np.abs(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) - cr)
 
 
+def _fit_circle_robust(pts):
+   """Robust initial circle fit selecting the lowest-median-residual 3-point hypothesis."""
+   n = len(pts)
+   base = _fit_circle(pts)
+   if n <= 3:
+      return base
+
+   best_model = base
+   best_score = float(np.median(_circle_residuals(pts, base)))
+   strides = ((max(1, n // 4), max(2, n // 2)), (max(1, n // 5), max(2, (2 * n) // 5)))
+   idx0 = np.arange(n)
+   cands_i, cands_j, cands_k = [], [], []
+   for s1, s2 in strides:
+      cands_i.append(idx0)
+      cands_j.append((idx0 + s1) % n)
+      cands_k.append((idx0 + s2) % n)
+
+   i = np.concatenate(cands_i)
+   j = np.concatenate(cands_j)
+   k = np.concatenate(cands_k)
+   p1, p2, p3 = pts[i], pts[j], pts[k]
+   x1, y1 = p1[:, 0], p1[:, 1]
+   x2, y2 = p2[:, 0], p2[:, 1]
+   x3, y3 = p3[:, 0], p3[:, 1]
+   d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+   valid = np.abs(d) > 1e-6
+   if np.any(valid):
+      x1, y1, x2, y2, x3, y3, d = x1[valid], y1[valid], x2[valid], y2[valid], x3[valid], y3[valid], d[valid]
+      a1 = x1 * x1 + y1 * y1
+      a2 = x2 * x2 + y2 * y2
+      a3 = x3 * x3 + y3 * y3
+      ux = (a1 * (y2 - y3) + a2 * (y3 - y1) + a3 * (y1 - y2)) / d
+      uy = (a1 * (x3 - x2) + a2 * (x1 - x3) + a3 * (x2 - x1)) / d
+      ur = np.hypot(x1 - ux, y1 - uy)
+      res = np.abs(np.hypot(pts[None, :, 0] - ux[:, None], pts[None, :, 1] - uy[:, None]) - ur[:, None])
+      scores = np.median(res, axis=1)
+      best_idx = int(np.argmin(scores))
+      if float(scores[best_idx]) < best_score:
+         best_model = (float(ux[best_idx]), float(uy[best_idx]), float(ur[best_idx]))
+   return best_model
+
+
 def find_circle(
    image,
    num_rays: int = 64,
@@ -194,7 +248,7 @@ def find_circle(
    vis_image = None,
    min_radius: float = 0.4,
    max_radius: float = None,
-   outlier_ratio: float = 0.2,
+   outlier_sigma: float = 2.5,
    outlier_color: tuple = (128, 128, 128)
 ):
    """
@@ -211,17 +265,17 @@ def find_circle(
    :param vis_image: Optional image to draw rays onto in-place. If None, no visualization is drawn.
    :param min_radius: Minimum radius as fraction of min(h, w) (outward rays start here; inward rays end here, ignoring center).
    :param max_radius: Optional maximum radius as fraction of min(h, w) (inward rays start here; outward rays end here, ignoring outer region). If None, uses image boundary.
-   :param outlier_ratio: Fraction of worst-fitting edge points to ignore (default 0.2 for 20%).
+   :param outlier_sigma: MAD sigma multiplier for iterative outlier rejection (default 2.5; <= 0 disables rejection).
    :param outlier_color: (B, G, R) color for discarded outlier rays on the visualization image.
    :return: (cx, cy, cr) rounded center coordinates and radius normalized by min(h, w).
    """
    (cx, cy, cr), h, w = _find_shape(
       image,
-      fit_fn=_fit_circle,
+      fit_fn=_fit_circle_robust,
       residual_fn=_circle_residuals,
       min_points=3,
       shape_name="circle",
-      refit_fn=None,
+      refit_fn=_fit_circle,
       num_rays=num_rays,
       edge_threshold=edge_threshold,
       blur_ksize=blur_ksize,
@@ -230,7 +284,7 @@ def find_circle(
       vis_image=vis_image,
       min_radius=min_radius,
       max_radius=max_radius,
-      outlier_ratio=outlier_ratio,
+      outlier_sigma=outlier_sigma,
       outlier_color=outlier_color,
    )
 
@@ -343,11 +397,13 @@ def _fit_rect_sides_at_angle(pts, theta, use_median=True, iters=4):
    return u0, u1, v0, v1, res
 
 
-def _fit_rectangle_initial(pts, trim_keep):
+def _fit_rectangle_initial(pts, trim_keep=None):
    """Coarse-to-fine robust search over rectangle angles in (-45, 45] degrees."""
+   k_trim = max(4, int(round(len(pts) * 0.6))) if trim_keep is None else trim_keep
+
    def score(res):
-      if trim_keep is not None and trim_keep < len(res):
-         part = np.partition(res, trim_keep - 1)[:trim_keep]
+      if k_trim < len(res):
+         part = np.partition(res, k_trim - 1)[:k_trim]
          return float(np.sum(part * part))
       return float(np.sum(res * res))
 
@@ -435,11 +491,11 @@ def find_rectangle(
    vis_image=None,
    min_radius: float = 0.4,
    max_radius: float = None,
-   outlier_ratio: float = 0.2,
+   outlier_sigma: float = 2.5,
    outlier_color: tuple = (128, 128, 128),
 ):
    """
-   Finds a rotated rectangle in an image using radial ray-marching and trimmed TLS fitting.
+   Finds a rotated rectangle in an image using radial ray-marching and iterative MAD TLS fitting.
 
    :param image: Input BGR or grayscale image.
    :param num_rays: Number of radial rays cast around 360 degrees.
@@ -452,7 +508,7 @@ def find_rectangle(
    :param vis_image: Optional image to draw rays onto in-place. If None, no visualization is drawn.
    :param min_radius: Minimum radius as fraction of min(h, w) (outward rays start here; inward rays end here, ignoring center).
    :param max_radius: Optional maximum radius as fraction of min(h, w) (inward rays start here; outward rays end here, ignoring outer region). If None, uses image boundary.
-   :param outlier_ratio: Fraction of worst-fitting edge points to ignore (default 0.2 for 20%).
+   :param outlier_sigma: MAD sigma multiplier for iterative outlier rejection (default 2.5; <= 0 disables rejection).
    :param outlier_color: (B, G, R) color for discarded outlier rays on the visualization image.
    :return: (x, y, w, h, angle) where (x, y) is the rotated top-left corner and (w, h) are width
       and height normalized by min(image_height, image_width), and angle is clockwise rotation in degrees
@@ -473,7 +529,7 @@ def find_rectangle(
       vis_image=vis_image,
       min_radius=min_radius,
       max_radius=max_radius,
-      outlier_ratio=outlier_ratio,
+      outlier_sigma=outlier_sigma,
       outlier_color=outlier_color,
    )
 
@@ -598,12 +654,6 @@ def is_overexposed(image, percentile=99, threshold=0.95):
    return exposure_value > threshold * 255
 
 
-def _srgb_to_linear(v):
-   """Convert normalized [0, 1] sRGB values to linear light intensity."""
-   v = np.clip(v, 0.0, 1.0)
-   return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
-
-
 def _rect_corners(px: float, py: float, pw: float, ph: float, cos_t: float, sin_t: float):
    """Return the 4 corner points (4x2 float64) of a rotated rectangle from top-left + size."""
    return np.array([
@@ -614,14 +664,15 @@ def _rect_corners(px: float, py: float, pw: float, ph: float, cos_t: float, sin_
    ], dtype=np.float64)
 
 
-def _linear_wb_gains(bgr_pixels: np.ndarray, current_wb: list):
-   """Compute updated [wb_red, wb_blue] gains and max residual from BGR pixels."""
-   lin = _srgb_to_linear(bgr_pixels.astype(np.float64) / 255.0)
-   lin_b, lin_g, lin_r = float(np.mean(lin[:, 0])), float(np.mean(lin[:, 1])), float(np.mean(lin[:, 2]))
-   gain_r = lin_g / max(1e-6, lin_r)
-   gain_b = lin_g / max(1e-6, lin_b)
-   wb_r = round(float(np.clip(current_wb[0] * gain_r, 0.5, 8.0)), 2)
-   wb_b = round(float(np.clip(current_wb[1] * gain_b, 0.5, 8.0)), 2)
+def _wb_gains(bgr_pixels: np.ndarray, current_wb: list, max_step: float = 2.0, damping: float = 0.75):
+   """Compute updated [wb_red, wb_blue] gains and max residual from BGR sRGB pixels."""
+   med_b, med_g, med_r = [float(x) for x in np.median(bgr_pixels, axis=0)]
+   gain_r = med_g / max(1.0, med_r)
+   gain_b = med_g / max(1.0, med_b)
+   step_r = float(np.clip(gain_r ** damping, 1.0 / max_step, max_step))
+   step_b = float(np.clip(gain_b ** damping, 1.0 / max_step, max_step))
+   wb_r = round(float(np.clip(current_wb[0] * step_r, 0.5, 8.0)), 2)
+   wb_b = round(float(np.clip(current_wb[1] * step_b, 0.5, 8.0)), 2)
    wb_error = float(max(abs(1.0 - gain_r), abs(1.0 - gain_b)))
    return [wb_r, wb_b], wb_error
 
@@ -719,11 +770,14 @@ def analyze_diffuser(
    current_wb,
    min_radius: float = 0.2,
    edge_threshold: int = -1,
-   lower_threshold: int = 30,
+   lower_threshold: int = 15,
    upper_threshold: int = 240,
    vis_image=None,
 ) -> dict:
    """Detect inner diffuser circle and compute white-balance gains from diffuser ring pixels."""
+   if image.ndim != 3:
+      raise ValueError("Expected a 3-channel color image for diffuser white balance.")
+
    cx, cy, cr = find_circle(
       image,
       inward=False,
@@ -739,33 +793,64 @@ def analyze_diffuser(
    cy_px = cy * ref
    y_grid, x_grid = np.ogrid[:h, :w]
    dist = np.hypot(x_grid - cx_px, y_grid - cy_px)
-   annulus = (dist >= (cr - 0.01) * ref) & (dist <= (cr + 0.08) * ref)
+   annulus = (dist >= cr * ref) & (dist <= (cr + 0.025) * ref)
 
    ring_px = image[annulus]
-   valid_annulus = np.all((ring_px > lower_threshold) & (ring_px < upper_threshold), axis=1)
-   vpx = ring_px[valid_annulus]
+   max_ch = np.max(ring_px, axis=1)
+   min_ch = np.min(ring_px, axis=1)
+   lit_mask = max_ch > 40
+   if np.count_nonzero(lit_mask) < 100:
+      lit_mask = max_ch > 15
+   if np.count_nonzero(lit_mask) < 100:
+      lit_mask = np.ones(len(ring_px), dtype=bool)
+   lit_px = ring_px[lit_mask]
+   lit_max = max_ch[lit_mask]
 
-   if len(vpx) < 100:
-      valid_all = np.all((image > lower_threshold) & (image < upper_threshold), axis=2)
-      vpx = image[valid_all]
-      if len(vpx) < 100:
-         raise ValueError("Insufficient non-saturated diffuser pixels for white balance.")
+   ring_peak = float(np.percentile(lit_max, 98)) / 255.0 if len(lit_max) else 0.0
+   ring_sat_pct = float(np.mean(lit_max >= upper_threshold)) * 100.0 if len(lit_max) else 0.0
+   channel_sat_pct = (
+      [round(float(np.mean(lit_px[:, c] >= upper_threshold)) * 100.0, 2) for c in (2, 1, 0)]
+      if len(lit_px)
+      else [0.0, 0.0, 0.0]
+   )
+   if len(lit_px):
+      med_b, med_g, med_r = [float(x) for x in np.median(lit_px, axis=0)]
+      ring_median_rgb = [round(med_r, 1), round(med_g, 1), round(med_b, 1)]
+   else:
+      ring_median_rgb = [0.0, 0.0, 0.0]
 
-   new_wb, wb_error = _linear_wb_gains(vpx, current_wb)
-   mean_b, mean_g, mean_r = np.mean(vpx, axis=0)
+   core_floor = max(40.0, 0.45 * ring_peak * 255.0)
+   valid_ring = (max_ch >= core_floor) & (min_ch > lower_threshold) & (max_ch < upper_threshold)
+   vpx = ring_px[valid_ring]
+   min_valid = max(100, int(0.05 * len(lit_px)))
+   wb_valid = bool(len(vpx) >= min_valid)
+
+   if wb_valid:
+      new_wb, wb_error = _wb_gains(vpx, current_wb)
+      med_b, med_g, med_r = [float(x) for x in np.median(vpx, axis=0)]
+      mean_rgb = [round(med_r, 1), round(med_g, 1), round(med_b, 1)]
+   else:
+      new_wb = [round(float(current_wb[0]), 2), round(float(current_wb[1]), 2)]
+      wb_error = 1.0
+      mean_rgb = ring_median_rgb
 
    if vis_image is not None:
       thickness = max(5, ref // 400)
       cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round(cr * ref)), (255, 0, 0), thickness)
-      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round((cr + 0.08) * ref)), (0, 255, 0), thickness)
+      cv2.circle(vis_image, (int(round(cx_px)), int(round(cy_px))), int(round((cr + 0.025) * ref)), (0, 255, 0), thickness)
 
    return {
       "crop_mask_cx": float(cx),
       "crop_mask_cy": float(cy),
       "crop_mask_cr": float(cr),
       "cam_wb": new_wb,
-      "mean_rgb": [round(float(mean_r), 1), round(float(mean_g), 1), round(float(mean_b), 1)],
+      "mean_rgb": mean_rgb,
+      "ring_median_rgb": ring_median_rgb,
+      "ring_peak": round(ring_peak, 4),
+      "saturation_pct": round(ring_sat_pct, 2),
+      "channel_saturation_pct": channel_sat_pct,
       "wb_error": round(wb_error, 4),
+      "wb_valid": wb_valid,
       "pixel_count": int(len(vpx)),
    }
 
@@ -887,8 +972,8 @@ def analyze_white_paper(
    wb_valid = bool((max_channel < 0.96) and (sat_pct < 5.0) and (min(med_r, med_g, med_b) > 20))
 
    if wb_valid and len(image.shape) == 3:
-      # Use median BGR pixel vector as single representative unbiased sample if desired, or mean of non-sat paper pixels
-      new_wb, wb_error = _linear_wb_gains(np.array([[med_b, med_g, med_r]], dtype=np.float64), current_wb)
+      # Use median BGR pixel vector as single representative unbiased sample
+      new_wb, wb_error = _wb_gains(np.array([[med_b, med_g, med_r]], dtype=np.float64), current_wb)
    else:
       new_wb = [round(float(current_wb[0]), 2), round(float(current_wb[1]), 2)]
       wb_error = 1.0
