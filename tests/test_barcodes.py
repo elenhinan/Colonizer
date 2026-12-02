@@ -110,7 +110,7 @@ class BarcodeSettingsTestCase(unittest.TestCase):
 		self.assertEqual(sp1_res['parsed']['year'], '2026')
 		self.assertEqual(sp1_res['parsed']['month'], '12')
 		self.assertEqual(sp1_res['parsed']['day'], '31')
-		self.assertEqual(sp1_res['parsed']['expire'], '2026-12-31')
+		self.assertNotIn('expire', sp1_res['parsed'])
 
 		live_sp1 = Decoder.parse_input(sp1)
 		self.assertIsNotNone(live_sp1)
@@ -125,7 +125,10 @@ class BarcodeSettingsTestCase(unittest.TestCase):
 		self.assertEqual(sp2_res['matched_index'], 2)
 		self.assertEqual(sp2_res['parsed']['serial'], '001123456789020270515ABCDEFGHI')
 		self.assertEqual(sp2_res['parsed']['lot'], '1234567890')
-		self.assertEqual(sp2_res['parsed']['expire'], '2027-05-15')
+		self.assertEqual(sp2_res['parsed']['year'], '2027')
+		self.assertEqual(sp2_res['parsed']['month'], '05')
+		self.assertEqual(sp2_res['parsed']['day'], '15')
+		self.assertNotIn('expire', sp2_res['parsed'])
 
 	def test_invalid_date_unnamed_groups_and_bad_syntax(self):
 		Decoder = self.barcodeparser.Decoder

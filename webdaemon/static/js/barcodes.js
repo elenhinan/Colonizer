@@ -1,6 +1,6 @@
 const EDITABLE_CATEGORIES = ['batch', 'location', 'settleplate'];
 
-const FIELD_ORDER = ['user', 'batch', 'location', 'serial', 'lot', 'year', 'month', 'day', 'expire'];
+const FIELD_ORDER = ['user', 'batch', 'location', 'serial', 'lot', 'year', 'month', 'day'];
 
 let savedRegex = cloneRegexMap(typeof INITIAL_REGEX !== 'undefined' ? INITIAL_REGEX : {});
 let testDebounceTimer = null;
@@ -268,9 +268,6 @@ function renderTestResult(data) {
 		keys.forEach(function (key) {
 			const tr = $('<tr>');
 			const tdKey = $('<td>').addClass('text-monospace font-weight-bold').text(key);
-			if (key === 'expire') {
-				tdKey.append($('<span>').addClass('badge badge-light border ml-1').text('computed'));
-			}
 			const tdVal = $('<td>').addClass('text-monospace').text(parsed[key]);
 			tr.append(tdKey, tdVal);
 			tbody.append(tr);

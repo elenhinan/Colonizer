@@ -59,7 +59,7 @@ class _BarcodeParser():
 				missing_date = sorted(date_groups - present_date)
 				warnings.append(
 					f"{category} #{index + 1}: has {sorted(present_date)} without {missing_date}; "
-					f"all three (year, month, day) are needed to compute 'expire'."
+					f"all three (year, month, day) are needed for the expiry date."
 				)
 		return warnings
 
@@ -208,8 +208,7 @@ class _BarcodeParser():
 						if len(params['year']) == 2:
 							params['year'] = '20' + params['year']
 						try:
-							dt = datetime(int(params['year']), int(params['month']), int(params['day']))
-							params['expire'] = dt.strftime('%Y-%m-%d')
+							datetime(int(params['year']), int(params['month']), int(params['day']))
 						except ValueError as exc:
 							expire_error = str(exc)
 					parsed = params
