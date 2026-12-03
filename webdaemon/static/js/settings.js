@@ -1,127 +1,259 @@
-let savedGeneral = Object.assign({}, typeof INITIAL_GENERAL !== 'undefined' ? INITIAL_GENERAL : {});
+function initSettingsForm(options) {
+	const cfg = Object.assign({
+		initialConfig: {},
+		inputSelector: '.settings-input',
+		idPrefix: 'setting-',
+		formSelector: '#settings-form',
+		payloadKey: 'general',
+		saveUrl: '',
+		saveLabel: 'settings',
+		saveSuccessSuffix: '',
+		testUrl: null,
+		testButtonSelector: '#btn-test-db',
+	}, options || {});
 
-function collectGeneralFromUI() {
-	const result = {};
-	$('.general-input').each(function () {
-		const el = $(this);
-		const key = el.data('key');
-		const type = el.data('type');
+	let savedConfig = Object.assign({}, cfg.initialConfig);
+
+	function normalizeValue(type, val) {
 		if (type === 'bool') {
-			result[key] = el.is(':checked');
-		} else if (type === 'int') {
-			const raw = el.val().trim();
-			result[key] = raw === '' ? '' : Number(raw);
-		} else {
-			result[key] = el.val();
+			return Boolean(val);
 		}
-	});
-	return result;
-}
-
-function applyGeneralToUI(config) {
-	$('.general-input').each(function () {
-		const el = $(this);
-		const key = el.data('key');
-		const type = el.data('type');
-		const val = config[key];
-		if (type === 'bool') {
-			el.prop('checked', Boolean(val));
-		} else {
-			el.val(val !== undefined && val !== null ? val : '');
-		}
-	});
-	updateDirtyIndicator();
-}
-
-function isDirty() {
-	const current = collectGeneralFromUI();
-	const keys = Object.keys(savedGeneral);
-	for (let i = 0; i < keys.length; i++) {
-		const key = keys[i];
-		if (current[key] !== savedGeneral[key]) {
-			return true;
-		}
-	}
-	return false;
-}
-
-function updateDirtyIndicator() {
-	const dirty = isDirty();
-	$('#unsaved-badge').toggle(dirty);
-	$('#btn-revert').prop('disabled', !dirty);
-}
-
-function hideSaveAlerts() {
-	$('#save-success').hide();
-	$('#save-error').hide();
-}
-
-function clearFieldErrors() {
-	$('.general-input').removeClass('is-invalid');
-	$('.field-error-text').text('').hide();
-}
-
-function applyFieldErrors(fieldErrors) {
-	if (!fieldErrors || typeof fieldErrors !== 'object') {
-		return;
-	}
-	Object.keys(fieldErrors).forEach(function (key) {
-		const input = $(`#general-${key}`);
-		const errEl = $(`#error-${key}`);
-		input.addClass('is-invalid');
-		errEl.text(fieldErrors[key]).css('display', 'block');
-	});
-}
-
-function saveGeneral() {
-	hideSaveAlerts();
-	clearFieldErrors();
-
-	const btn = $('#btn-save');
-	btn.prop('disabled', true);
-
-	$.ajax({
-		type: 'POST',
-		contentType: 'application/json; charset=utf-8',
-		url: '/admin/settings/save',
-		dataType: 'json',
-		data: JSON.stringify({
-			general: collectGeneralFromUI(),
-		}),
-		success: function (data) {
-			savedGeneral = Object.assign({}, data.general);
-			applyGeneralToUI(savedGeneral);
-
-			const msg = `Saved general settings to ${data.saved_file} (backup: ${data.backup_file}).`;
-			$('#save-success-text').text(msg);
-			$('#save-success').show();
-		},
-		error: function (xhr) {
-			const resp = xhr.responseJSON || {};
-			if (resp.field_errors) {
-				applyFieldErrors(resp.field_errors);
+		if (type === 'int') {
+			if (val === '' || val === null || val === undefined) {
+				return '';
 			}
-			$('#save-error').text(resp.error || 'Failed to save general settings.').show();
-		},
-		complete: function () {
-			btn.prop('disabled', false);
-		},
-	});
-}
+			const num = Number(val);
+			return Number.isNaN(num) ? String(val) : num;
+		}
+		return val !== undefined && val !== null ? String(val) : '';
+	}
 
-function revertGeneral() {
-	hideSaveAlerts();
-	clearFieldErrors();
-	applyGeneralToUI(savedGeneral);
-}
+	function collectFromUI() {
+		const result = {};
+		$(cfg.inputSelector).each(function () {
+			const el = $(this);
+			const key = el.data('key');
+			const type = el.data('type');
+			if (type === 'bool') {
+				result[key] = el.is(':checked');
+			} else if (type === 'int') {
+				const raw = el.val().trim();
+				result[key] = raw === '' ? '' : Number(raw);
+			} else {
+				result[key] = el.val();
+			}
+		});
+		return result;
+	}
 
-$(document).ready(function () {
+	function applyToUI(config) {
+		$(cfg.inputSelector).each(function () {
+			const el = $(this);
+			const key = el.data('key');
+			const type = el.data('type');
+			const val = config[key];
+			if (type === 'bool') {
+				el.prop('checked', Boolean(val));
+			} else {
+				el.val(val !== undefined && val !== null ? String(val) : '');
+			}
+		});
+		updateDirtyIndicator();
+	}
+
+	function isDirty() {
+		const current = collectFromUI();
+		let dirty = false;
+		$(cfg.inputSelector).each(function () {
+			const el = $(this);
+			const key = el.data('key');
+			const type = el.data('type');
+			if (normalizeValue(type, current[key]) !== normalizeValue(type, savedConfig[key])) {
+				dirty = true;
+				return false;
+			}
+		});
+		return dirty;
+	}
+
+	function updateDirtyIndicator() {
+		const dirty = isDirty();
+		$('#unsaved-badge').toggle(dirty);
+		$('#btn-revert').prop('disabled', !dirty);
+	}
+
+	function hideSaveAlerts() {
+		$('#save-success').hide();
+		$('#save-error').hide();
+	}
+
+	function clearFieldErrors() {
+		$(cfg.inputSelector).removeClass('is-invalid');
+		$('.field-error-text').text('').hide();
+	}
+
+	function applyFieldErrors(fieldErrors) {
+		if (!fieldErrors || typeof fieldErrors !== 'object') {
+			return;
+		}
+		Object.keys(fieldErrors).forEach(function (key) {
+			const input = $(`#${cfg.idPrefix}${key}`);
+			const errEl = $(`#error-${key}`);
+			input.addClass('is-invalid');
+			errEl.text(fieldErrors[key]).css('display', 'block');
+		});
+	}
+
+	function resetTestPanel() {
+		if (!cfg.testUrl) {
+			return;
+		}
+		$('#db-test-summary').empty().append(
+			$('<span>').addClass('badge badge-secondary').text('Not tested'),
+			$('<span>').addClass('small text-muted ml-2').html('Click <strong>Test Connection</strong> to verify connectivity before saving.')
+		);
+		$('#db-test-details').hide().empty();
+	}
+
+	function renderTestResult(data) {
+		const summary = $('#db-test-summary').empty();
+		const details = $('#db-test-details').empty();
+
+		if (data.ok) {
+			summary.append(
+				$('<span>').addClass('badge badge-success').text(`Connected (${data.latency_ms} ms)`)
+			);
+			if (data.table) {
+				if (data.table_exists === true) {
+					summary.append(
+						$('<span>').addClass('badge badge-info ml-2').text(`Table "${data.table}" found`)
+					);
+				} else if (data.table_exists === false) {
+					summary.append(
+						$('<span>').addClass('badge badge-warning ml-2').text(`Table "${data.table}" not found`)
+					);
+				}
+			}
+			if (data.server_version) {
+				details.append(
+					$('<div>').addClass('text-muted').append(
+						$('<strong>').text('Server: '),
+						$('<span>').text(data.server_version)
+					)
+				).show();
+			} else {
+				details.hide();
+			}
+		} else {
+			const latencyText = data.latency_ms !== undefined ? ` (${data.latency_ms} ms)` : '';
+			summary.append(
+				$('<span>').addClass('badge badge-danger').text(`Connection failed${latencyText}`)
+			);
+			if (data.error) {
+				details.append(
+					$('<div>').addClass('alert alert-danger py-1 px-2 mb-0 text-monospace').text(data.error)
+				).show();
+			} else {
+				details.hide();
+			}
+		}
+	}
+
+	function runConnectionTest() {
+		if (!cfg.testUrl) {
+			return;
+		}
+		hideSaveAlerts();
+		clearFieldErrors();
+
+		const btn = $(cfg.testButtonSelector);
+		btn.prop('disabled', true);
+
+		$('#db-test-summary').empty().append(
+			$('<span>').addClass('badge badge-info').text('Testing...'),
+			$('<span>').addClass('small text-muted ml-2').text('Connecting to SQL server (5s timeout)...')
+		);
+		$('#db-test-details').hide().empty();
+
+		const body = {};
+		body[cfg.payloadKey] = collectFromUI();
+
+		$.ajax({
+			type: 'POST',
+			contentType: 'application/json; charset=utf-8',
+			url: cfg.testUrl,
+			dataType: 'json',
+			data: JSON.stringify(body),
+			success: function (data) {
+				renderTestResult(data);
+			},
+			error: function (xhr) {
+				const resp = xhr.responseJSON || {};
+				if (resp.field_errors) {
+					applyFieldErrors(resp.field_errors);
+				}
+				renderTestResult({
+					ok: false,
+					error: resp.error || 'Failed to test database connection.',
+				});
+			},
+			complete: function () {
+				btn.prop('disabled', false);
+			},
+		});
+	}
+
+	function saveSettings() {
+		hideSaveAlerts();
+		clearFieldErrors();
+
+		const btn = $('#btn-save');
+		btn.prop('disabled', true);
+
+		const body = {};
+		body[cfg.payloadKey] = collectFromUI();
+
+		$.ajax({
+			type: 'POST',
+			contentType: 'application/json; charset=utf-8',
+			url: cfg.saveUrl,
+			dataType: 'json',
+			data: JSON.stringify(body),
+			success: function (data) {
+				savedConfig = Object.assign({}, data[cfg.payloadKey]);
+				applyToUI(savedConfig);
+
+				const msg = `Saved ${cfg.saveLabel} to ${data.saved_file} (backup: ${data.backup_file})${cfg.saveSuccessSuffix}.`;
+				$('#save-success-text').text(msg);
+				$('#save-success').show();
+			},
+			error: function (xhr) {
+				const resp = xhr.responseJSON || {};
+				if (resp.field_errors) {
+					applyFieldErrors(resp.field_errors);
+				}
+				$('#save-error').text(resp.error || `Failed to save ${cfg.saveLabel}.`).show();
+			},
+			complete: function () {
+				btn.prop('disabled', false);
+			},
+		});
+	}
+
+	function revertSettings() {
+		hideSaveAlerts();
+		clearFieldErrors();
+		applyToUI(savedConfig);
+		resetTestPanel();
+	}
+
 	$('#nav_settings').addClass('active');
 	$('[data-toggle="tooltip"]').tooltip();
 
-	applyGeneralToUI(savedGeneral);
+	applyToUI(savedConfig);
+	resetTestPanel();
 
-	$('.general-input').on('input change', function () {
+	$(cfg.inputSelector).on('input change', function () {
 		const key = $(this).data('key');
 		$(this).removeClass('is-invalid');
 		$(`#error-${key}`).text('').hide();
@@ -141,11 +273,24 @@ $(document).ready(function () {
 		}
 	});
 
-	$('#general-settings-form').on('submit', function (event) {
+	$(cfg.formSelector).on('submit', function (event) {
 		event.preventDefault();
-		saveGeneral();
+		if (cfg.testUrl) {
+			runConnectionTest();
+		} else {
+			saveSettings();
+		}
 	});
 
-	$('#btn-save').on('click', saveGeneral);
-	$('#btn-revert').on('click', revertGeneral);
+	if (cfg.testUrl) {
+		$(cfg.testButtonSelector).on('click', runConnectionTest);
+	}
+	$('#btn-save').on('click', saveSettings);
+	$('#btn-revert').on('click', revertSettings);
+}
+
+$(document).ready(function () {
+	if (typeof SETTINGS_PAGE_CONFIG !== 'undefined') {
+		initSettingsForm(SETTINGS_PAGE_CONFIG);
+	}
 });

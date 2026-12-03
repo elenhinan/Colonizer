@@ -111,7 +111,18 @@
 {% block scripts %}
 {{ super() }}
 <script>
-const INITIAL_DB = {{ db_config | tojson }};
+const SETTINGS_PAGE_CONFIG = {
+	initialConfig: {{ db_config | tojson }},
+	inputSelector: '.db-input',
+	idPrefix: 'db-',
+	formSelector: '#database-settings-form',
+	payloadKey: 'db',
+	saveUrl: '/admin/database/save',
+	saveLabel: 'database settings',
+	saveSuccessSuffix: ' and reconnected',
+	testUrl: '/admin/database/test',
+	testButtonSelector: '#btn-test-db',
+};
 </script>
-<script src="/static/js/database.js"></script>
+<script src="/static/js/settings.js"></script>
 {% endblock %}

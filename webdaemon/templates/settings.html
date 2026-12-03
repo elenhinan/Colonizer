@@ -137,7 +137,15 @@
 {% block scripts %}
 {{ super() }}
 <script>
-const INITIAL_GENERAL = {{ general_config | tojson }};
+const SETTINGS_PAGE_CONFIG = {
+	initialConfig: {{ general_config | tojson }},
+	inputSelector: '.general-input',
+	idPrefix: 'general-',
+	formSelector: '#general-settings-form',
+	payloadKey: 'general',
+	saveUrl: '/admin/settings/save',
+	saveLabel: 'general settings',
+};
 </script>
 <script src="/static/js/settings.js"></script>
 {% endblock %}
