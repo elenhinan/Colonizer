@@ -1,11 +1,17 @@
 from datetime import datetime, timedelta
-from flask import Blueprint, current_app, render_template, request, jsonify, session, g
+from flask import Blueprint, current_app, render_template, request, jsonify, session, g, abort
 from webdaemon.model import Settleplate, SettleplateForm
 from webdaemon.database import db
 from webdaemon.audit import record_event, snapshot_settleplate, compute_image_hash, should_audit_creation
 from settings import settings
 
 blueprint = Blueprint("scan",__name__,url_prefix="/settleplate")
+
+
+@blueprint.before_request
+def _require_operator_or_admin():
+	if getattr(g, 'isObserver', False):
+		abort(403)
 
 @blueprint.route('/scan', methods=['GET', 'POST'])
 def scan():

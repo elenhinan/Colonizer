@@ -66,18 +66,17 @@
 	<div class="card mb-3">
 		<div class="card-body p-0">
 			<div class="table-responsive">
-				<table class="table table-sm table-striped table-bordered mb-0 small">
+				<table class="table table-sm table-striped table-bordered mb-0 audit-table">
 					<thead class="thead-light">
 						<tr>
 							<th class="text-nowrap">Timestamp (UTC)</th>
-							<th>User</th>
-							<th>Action</th>
-							<th>Entity</th>
-							<th>Field</th>
-							<th>Old Value</th>
-							<th>New Value</th>
-							<th>Reason</th>
-							<th>IP</th>
+							<th class="text-nowrap">User</th>
+							<th class="text-nowrap">Action</th>
+							<th class="text-nowrap">Entity</th>
+							<th class="text-nowrap">Field</th>
+							<th class="text-nowrap">Old Value</th>
+							<th class="text-nowrap">New Value</th>
+							<th class="text-nowrap">Reason</th>
 						</tr>
 					</thead>
 					<tbody>
@@ -89,9 +88,9 @@
 							<td class="text-nowrap">
 								{% if entry.Action in ('DELETE', 'INVALIDATE', 'LOGIN_FAILED') %}
 								<span class="badge badge-danger">{{ entry.Action }}</span>
-								{% elif entry.Action in ('UPDATE', 'CONFIG_CHANGE') %}
+								{% elif entry.Action in ('UPDATE', 'CONFIG_CHANGE', 'USER_UPDATE', 'PASSWORD_CHANGE', 'PASSWORD_RESET') %}
 								<span class="badge badge-warning">{{ entry.Action }}</span>
-								{% elif entry.Action in ('CREATE', 'SCAN', 'CAPTURE', 'LOGIN') %}
+								{% elif entry.Action in ('CREATE', 'SCAN', 'CAPTURE', 'LOGIN', 'USER_CREATE', 'USER_UNLOCK') %}
 								<span class="badge badge-success">{{ entry.Action }}</span>
 								{% else %}
 								<span class="badge badge-secondary">{{ entry.Action }}</span>
@@ -99,21 +98,33 @@
 							</td>
 							<td class="text-monospace text-nowrap">
 								{% if entry.EntityType == 'Settleplate' and entry.EntityID %}
-								<a href="/settleplate/{{ entry.EntityID }}">{{ entry.EntityType }}#{{ entry.EntityID }}</a>
+								<a href="/settleplate/{{ entry.EntityID }}" class="audit-truncate" {% if entry.EntityID|length > 20 %}data-toggle="tooltip" title="{{ entry.EntityType }}#{{ entry.EntityID }}"{% endif %}>{{ entry.EntityType }}#{{ entry.EntityID }}</a>
 								{% else %}
-								{{ entry.EntityType }}{% if entry.EntityID %}#{{ entry.EntityID }}{% endif %}
+								{% set entity_label = entry.EntityType ~ ('#' ~ entry.EntityID if entry.EntityID else '') %}
+								<span class="audit-truncate" {% if entity_label|length > 24 %}data-toggle="tooltip" title="{{ entity_label }}"{% endif %}>{{ entity_label }}</span>
 								{% endif %}
 							</td>
-							<td class="text-monospace">{{ entry.FieldName or '-' }}</td>
-							<td class="text-monospace text-break" style="max-width: 220px;">{{ entry.OldValue if entry.OldValue is not none else '-' }}</td>
-							<td class="text-monospace text-break" style="max-width: 220px;">{{ entry.NewValue if entry.NewValue is not none else '-' }}</td>
-							<td class="text-break" style="max-width: 220px;">{{ entry.Reason or '-' }}</td>
-							<td class="text-monospace text-nowrap">{{ entry.RemoteAddr or '-' }}</td>
+							<td class="text-monospace text-nowrap">{{ entry.FieldName or '-' }}</td>
+							<td class="text-monospace">
+								{% if entry.OldValue is not none and entry.OldValue != '' %}
+								<span class="audit-truncate audit-value" {% if entry.OldValue|length > 12 %}data-toggle="tooltip" title="{{ entry.OldValue }}"{% endif %}>{{ entry.OldValue }}</span>
+								{% else %}-{% endif %}
+							</td>
+							<td class="text-monospace">
+								{% if entry.NewValue is not none and entry.NewValue != '' %}
+								<span class="audit-truncate audit-value" {% if entry.NewValue|length > 12 %}data-toggle="tooltip" title="{{ entry.NewValue }}"{% endif %}>{{ entry.NewValue }}</span>
+								{% else %}-{% endif %}
+							</td>
+							<td>
+								{% if entry.Reason %}
+								<span class="audit-truncate" {% if entry.Reason|length > 20 %}data-toggle="tooltip" title="{{ entry.Reason }}"{% endif %}>{{ entry.Reason }}</span>
+								{% else %}-{% endif %}
+							</td>
 						</tr>
 						{% endfor %}
 						{% else %}
 						<tr>
-							<td colspan="9" class="text-center text-muted py-3">No audit entries match the current filters.</td>
+							<td colspan="8" class="text-center text-muted py-3">No audit entries match the current filters.</td>
 						</tr>
 						{% endif %}
 					</tbody>
@@ -146,6 +157,7 @@
 <script>
 $(document).ready(function () {
 	$('#nav_settings').addClass('active');
+	$('[data-toggle="tooltip"]').tooltip();
 });
 </script>
 {% endblock %}

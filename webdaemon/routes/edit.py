@@ -24,9 +24,9 @@ def edit_settleplate(settleplate_id):
 		is_archived = True
 
 	# do user have access to change/invalidate this?
-	# must either be admin, or creator within grace period; archived records are always read-only
+	# must either be admin, or creator within grace period; archived and observer views are always read-only
 	age = (datetime.now()-sp.ScanDate).total_seconds()
-	readonly = is_archived or not (g.isAdmin or (sp.Username == g.username and age < settings['general']['grace_period']))
+	readonly = is_archived or getattr(g, 'isObserver', False) or not (g.isAdmin or (sp.Username == g.username and age < settings['general']['grace_period']))
 
 	# create form
 	form = SettleplateForm(obj=sp)

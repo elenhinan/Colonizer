@@ -42,6 +42,7 @@ def _load_isolated_audit_modules(config_path):
 	db_mod = _load('webdaemon.database', 'webdaemon/database.py')
 	model_mod = _load('webdaemon.model', 'webdaemon/model.py')
 	audit_mod = _load('webdaemon.audit', 'webdaemon/audit.py')
+	_load('webdaemon.auth', 'webdaemon/auth.py')
 	bp_mod = _load('webdaemon.barcodeparser', 'webdaemon/barcodeparser.py')
 
 	# Stub servicemonitor to avoid background thread/ZMQ
@@ -332,8 +333,14 @@ class AuditTrailTestCase(unittest.TestCase):
 		self.assertEqual(rows[1][3], 'CREATE')
 
 		# Non-admin blocked
+		User = self.model_mod.User
+		with self.app.app_context():
+			self.db_mod.db.session.add(User(Username='oper1', Role='operator', Enabled=True, PasswordHash='pbkdf2:sha256:1$x$y', MustChangePassword=False))
+			self.db_mod.db.session.commit()
 		with self.client.session_transaction() as sess:
 			sess['user'] = 'oper1'
+			sess['role'] = 'operator'
+			sess['must_change_password'] = False
 		self.is_admin = False
 		self.assertEqual(self.client.get('/admin/audit').status_code, 404)
 		self.assertEqual(self.client.get('/admin/audit/export').status_code, 404)

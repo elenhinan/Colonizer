@@ -1,49 +1,46 @@
 {% extends "interface.html" %}
 {% block page_content %}
-<div class="card card-default mx-auto" style="width: 20rem;">
-   <div class="card-header">Login</div>
+<div class="card card-default mx-auto" style="width: 22rem;">
+   <div class="card-header"><strong><i class="fa fa-sign-in-alt mr-2"></i>Login</strong></div>
    <div class="card-body">
       <form class="form login-form" id="login-form" method="post">
          <div class="input-group form-group">
             <div class="input-group-prepend">
-               <label class="input-group-text" style="width: 90px;">User</label>
+               <label class="input-group-text" for="user" style="width: 95px;">User</label>
             </div>
-            <input type="text" class="form-control" id="user" name="username" autocomplete="off">
+            <input type="text" class="form-control" id="user" name="username" autocomplete="username" autofocus required>
          </div>
-         <div class="input-group form-group" id="form-pwd" style="display:none;">
+         <div class="input-group form-group" id="form-pwd">
             <div class="input-group-prepend">
-               <label class="input-group-text" style="width: 90px;">Password</label>
+               <label class="input-group-text" for="pwd" style="width: 95px;">Password</label>
             </div>
-            <input type="password" class="form-control" id="pwd" name="password" autocomplete="off">
+            <input type="password" class="form-control" id="pwd" name="password" autocomplete="current-password" required>
          </div>
-         <button type="submit" class="btn btn-primary form-group" style="width: 90px;">Login</button>
+         <button type="submit" class="btn btn-primary btn-block">Login</button>
       </form>
+      {% if error %}
+      <div class="alert alert-danger mt-3 mb-0 py-2 small" role="alert">
+         <strong>Error!</strong> {{ error }}
+      </div>
+      {% endif %}
    </div>
-   {% if error %}
-   <div class="alert alert-warning mt-3">
-      <strong>Error!</strong> {{ error }}
-   </div>
-   {% endif %}
 </div>
-
 {% endblock %}
 
 {% block scripts %}
 {{ super() }}
 <script>
    $(document).ready(function() {
-      $("#user").keydown(function (event) {
-         // slide down password prompt if admin user, and set cursor to password
-         if ($("#user").val() == 'admin') {
-            $("#form-pwd").slideDown();
-            if (event.keyCode == 13) {
-               event.preventDefault();
-               $("#pwd").focus();
-            }
+      $("#user").on("input", function () {
+         const val = $(this).val();
+         if (val.startsWith("user:")) {
+            $(this).val(val.slice(5));
          }
-         // remove "user:" from barcode reader
-         else if ($("#user").val() == 'user:') {
-            $("#user").val('')
+      });
+      $("#user").on("keydown", function (event) {
+         if (event.key === "Enter" || event.keyCode === 13) {
+            event.preventDefault();
+            $("#pwd").focus();
          }
       });
    });

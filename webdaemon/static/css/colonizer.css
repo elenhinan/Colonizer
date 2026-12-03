@@ -201,6 +201,35 @@ nav .navbar-brand p {
 
 .tooltip-inner {
   max-width: 400px;
+  word-break: break-word;
+  text-align: left;
+}
+
+.audit-table {
+  font-size: 0.75rem;
+}
+
+.audit-table th,
+.audit-table td {
+  padding: 0.25rem 0.4rem;
+  vertical-align: middle;
+}
+
+.audit-truncate {
+  display: inline-block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.audit-value {
+  max-width: 95px;
+}
+
+.audit-truncate[data-toggle="tooltip"] {
+  cursor: help;
 }
 
 .image-hash {

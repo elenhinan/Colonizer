@@ -161,3 +161,38 @@ def _prevent_archive_update(mapper, connection, target):
 @event.listens_for(SettleplateDeleted, 'before_delete')
 def _prevent_archive_delete(mapper, connection, target):
 	raise PermissionError("SettleplateDeleted archive entries are immutable and cannot be deleted.")
+
+
+USER_ROLES = ('operator', 'observer', 'admin')
+
+
+class User(db.Model):
+	"""Database user accounts with salted password hashes, RBAC roles, and lockout tracking."""
+	__tablename__ = 'USERS'
+	ID = db.Column(db.Integer, primary_key=True, autoincrement=True)
+	Username = db.Column(db.Unicode(64), unique=True, nullable=False, index=True)
+	Role = db.Column(db.String(16), nullable=False, default='operator')
+	Enabled = db.Column(db.Boolean, nullable=False, default=True)
+	PasswordHash = db.Column(db.String(256), nullable=False)
+	PasswordChangedAt = db.Column(db.DateTime, nullable=False)
+	MustChangePassword = db.Column(db.Boolean, nullable=False, default=True)
+	FailedLoginAttempts = db.Column(db.Integer, nullable=False, default=0)
+	LockedUntil = db.Column(db.DateTime, nullable=True)
+	CreatedAt = db.Column(db.DateTime, nullable=False)
+
+	def __init__(self, **kwargs):
+		super(User, self).__init__(**kwargs)
+		now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+		if self.PasswordChangedAt is None:
+			self.PasswordChangedAt = now
+		if self.CreatedAt is None:
+			self.CreatedAt = now
+		if self.Enabled is None:
+			self.Enabled = True
+		if self.MustChangePassword is None:
+			self.MustChangePassword = True
+		if self.FailedLoginAttempts is None:
+			self.FailedLoginAttempts = 0
+
+	def __repr__(self):
+		return f'<User {self.Username!r} role={self.Role!r} enabled={self.Enabled}>'

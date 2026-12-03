@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, timedelta
 #from webdaemon import app
-from flask import Blueprint, current_app, render_template, request, session, jsonify, redirect, make_response, g
+from flask import Blueprint, current_app, render_template, request, session, jsonify, redirect, make_response, g, abort
 import hwlayer.client
 from webdaemon.model import Settleplate, SettleplateDeleted
 from webdaemon.imagetools import *
@@ -12,6 +12,8 @@ blueprint = Blueprint("images",__name__,url_prefix="/images")
 
 @blueprint.route('/live', methods=['GET'])
 def live():
+	if getattr(g, 'isObserver', False):
+		abort(403)
 	# get parameters
 	mode = request.args.get('mode')
 
@@ -82,6 +84,8 @@ def get_image(image_id):
 
 @blueprint.route('/save', methods=['POST'])
 def save_image():
+	if getattr(g, 'isObserver', False):
+		abort(403)
 	try:
 		data = request.get_json()
 
@@ -110,6 +114,8 @@ def save_image():
 
 @blueprint.route('/capture', methods=['get'])
 def capture():
+	if getattr(g, 'isObserver', False):
+		abort(403)
 	modes = list(settings['camera'].keys())
 	# remove debug settings if not admin
 	if not g.isAdmin:

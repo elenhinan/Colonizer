@@ -3,7 +3,7 @@ import copy
 import os
 import cv2
 import numpy as np
-from flask import Blueprint, current_app, render_template, request, session, jsonify
+from flask import Blueprint, current_app, render_template, request, session, jsonify, g, abort
 import hwlayer.client
 from webdaemon.imagetools import rotate_image, to_jpg, draw_histogram
 from webdaemon.camtools import (
@@ -17,6 +17,12 @@ from settings import settings
 from webdaemon.audit import safe_record_config_change
 
 blueprint = Blueprint("calibrate", __name__, url_prefix="/calibrate")
+
+
+@blueprint.before_request
+def _require_admin():
+	if not getattr(g, 'isAdmin', False):
+		abort(404)
 
 
 def get_capture_settings(mode=None):

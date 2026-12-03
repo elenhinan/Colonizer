@@ -9,24 +9,29 @@
 
 	<div class="navbar-collapse collapse" id="navbarSupportedContent">
 		<ul class="navbar-nav mr-auto">
+			{% if not g.isObserver %}
 			<li class="nav-item" id="nav_register">
 				<a class="nav-link" href="/settleplate/register">Register</a>
 			</li>
+			{% endif %}
 			<li class="nav-item" id="nav_list">
 				<a class="nav-link" href="/settleplate/list">List</a>
 			</li>
+			{% if not g.isObserver %}
 			<li class="nav-item" id="nav_scan">
 				<a class="nav-link" href="/settleplate/scan">Scan</a>
 			</li>
 			<li class="nav-item" id="nav_image">
 				<a class="nav-link" href="/images/capture">Camera</a>
 			</li>
+			{% endif %}
 			{% if g.isAdmin %}
 			<li class="nav-item dropdown" id="nav_settings">
 				<a class="nav-link dropdown-toggle" data-toggle="dropdown" href="#" role="button" aria-haspopup="true" aria-expanded="false">Settings</a>
 				<div class="dropdown-menu">
 					<a class="dropdown-item" href="/admin/settings">General</a>
 					<a class="dropdown-item" href="/admin/database">Database</a>
+					<a class="dropdown-item" href="/admin/users">Users</a>
 					<a class="dropdown-item" href="/calibrate">Camera</a>
 					<a class="dropdown-item" href="/admin/barcodes">Barcodes</a>
 					<div class="dropdown-divider"></div>
@@ -46,6 +51,11 @@
 				</div>
 			</li>
 			{% endif %}
+			{% if g.isDbUser %}
+			<li class="nav-item" id="nav_password">
+				<a class="nav-link" href="/change-password">Password</a>
+			</li>
+			{% endif %}
 			<li class="nav-item" id="nav_logout">
 				<a class="nav-link" href="/logout">Logout</a>
 			</li>
@@ -61,7 +71,7 @@
 	<div class="navbar-collapse collapse">
 		<ul class="navbar-nav ml-auto">
 			{% if g.username %}
-			<li class="navbar-text">User: {{g.username}}</li>
+			<li class="navbar-text">User: {{g.username}}{% if g.role %} ({{g.role}}){% endif %}</li>
 			{% else %}
 			<li class="navbar-text">Not logged in</li>
 			{% endif %}

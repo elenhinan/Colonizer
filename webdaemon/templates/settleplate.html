@@ -131,7 +131,7 @@
 	<div id="audit-history-body" class="collapse">
 		<div class="card-body p-2">
 			<div class="table-responsive">
-				<table class="table table-sm table-bordered mb-0 small">
+				<table class="table table-sm table-bordered mb-0 audit-table">
 					<thead class="thead-light">
 						<tr>
 							<th>Timestamp (UTC)</th>
@@ -157,10 +157,22 @@
 								<span class="badge badge-secondary">{{ entry.Action }}</span>
 								{% endif %}
 							</td>
-							<td class="text-monospace">{{ entry.FieldName or '-' }}</td>
-							<td class="text-monospace text-break">{{ entry.OldValue if entry.OldValue is not none else '-' }}</td>
-							<td class="text-monospace text-break">{{ entry.NewValue if entry.NewValue is not none else '-' }}</td>
-							<td>{{ entry.Reason or '-' }}</td>
+							<td class="text-monospace text-nowrap">{{ entry.FieldName or '-' }}</td>
+							<td class="text-monospace">
+								{% if entry.OldValue is not none and entry.OldValue != '' %}
+								<span class="audit-truncate audit-value" {% if entry.OldValue|length > 12 %}data-toggle="tooltip" title="{{ entry.OldValue }}"{% endif %}>{{ entry.OldValue }}</span>
+								{% else %}-{% endif %}
+							</td>
+							<td class="text-monospace">
+								{% if entry.NewValue is not none and entry.NewValue != '' %}
+								<span class="audit-truncate audit-value" {% if entry.NewValue|length > 12 %}data-toggle="tooltip" title="{{ entry.NewValue }}"{% endif %}>{{ entry.NewValue }}</span>
+								{% else %}-{% endif %}
+							</td>
+							<td>
+								{% if entry.Reason %}
+								<span class="audit-truncate" {% if entry.Reason|length > 24 %}data-toggle="tooltip" title="{{ entry.Reason }}"{% endif %}>{{ entry.Reason }}</span>
+								{% else %}-{% endif %}
+							</td>
 						</tr>
 						{% endfor %}
 					</tbody>

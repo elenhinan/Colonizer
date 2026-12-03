@@ -1,0 +1,152 @@
+{% extends "interface.html" %}
+
+{% block page_content %}
+<div id="users-management-page" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px;">
+
+	<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 pb-2 border-bottom">
+		<div>
+			<h4 class="mb-0 d-inline-block mr-2">User Management</h4>
+			<span class="badge badge-info" id="user-count-badge">{{ users|length }} user{{ '' if users|length == 1 else 's' }}</span>
+		</div>
+		<small class="text-muted">
+			Users are disabled rather than deleted to preserve GxP audit attribution.
+		</small>
+	</div>
+
+	<div class="alert alert-success py-2" id="user-success" style="display: none;" role="alert"></div>
+	<div class="alert alert-danger py-2" id="user-error" style="display: none;" role="alert"></div>
+
+	<!-- Add New User Card -->
+	<div class="card mb-3">
+		<div class="card-header py-2 d-flex justify-content-between align-items-center">
+			<strong><i class="fa fa-user-plus mr-2"></i>Add User</strong>
+			<small class="text-muted">
+				Password policy: min {{ policy.min_length }} chars{% if policy.require_complexity %}, upper + lower + digit{% endif %}
+			</small>
+		</div>
+		<div class="card-body p-3">
+			<form id="create-user-form" novalidate>
+				<div class="form-row">
+					<div class="col-md-3 mb-2">
+						<label for="new-username" class="small font-weight-bold mb-1" data-toggle="tooltip" title="Unique username for this operator, observer, or admin.">
+							Username <i class="fa fa-info-circle text-muted ml-1"></i>
+						</label>
+						<input type="text" id="new-username" class="form-control form-control-sm" autocomplete="off" required>
+						<div class="invalid-feedback" id="err-new-username"></div>
+					</div>
+					<div class="col-md-2 mb-2">
+						<label for="new-role" class="small font-weight-bold mb-1" data-toggle="tooltip" title="Operator: register/scan/edit own plates. Observer: read-only. Admin: full access.">
+							Function <i class="fa fa-info-circle text-muted ml-1"></i>
+						</label>
+						<select id="new-role" class="form-control form-control-sm">
+							{% for r in roles %}
+							<option value="{{ r }}">{{ r|capitalize }}</option>
+							{% endfor %}
+						</select>
+						<div class="invalid-feedback" id="err-new-role"></div>
+					</div>
+					<div class="col-md-4 mb-2">
+						<label for="new-password" class="small font-weight-bold mb-1" data-toggle="tooltip" title="Initial password (stored as a salted werkzeug hash).">
+							Password <i class="fa fa-info-circle text-muted ml-1"></i>
+						</label>
+						<div class="input-group input-group-sm">
+							<input type="password" id="new-password" class="form-control" autocomplete="new-password" required>
+							<div class="input-group-append">
+								<button type="button" class="btn btn-outline-secondary btn-toggle-password" data-target="#new-password" title="Show/hide password">
+									<i class="fa fa-eye"></i>
+								</button>
+							</div>
+							<div class="invalid-feedback" id="err-new-password"></div>
+						</div>
+					</div>
+					<div class="col-md-3 mb-2 d-flex flex-column justify-content-end">
+						<div class="custom-control custom-switch mb-1">
+							<input type="checkbox" class="custom-control-input" id="new-enabled" checked>
+							<label class="custom-control-label small" for="new-enabled">Enabled</label>
+						</div>
+						<div class="custom-control custom-checkbox">
+							<input type="checkbox" class="custom-control-input" id="new-must-change" checked>
+							<label class="custom-control-label small" for="new-must-change">Require change at next login</label>
+						</div>
+					</div>
+				</div>
+				<div class="mt-2">
+					<button type="submit" id="btn-create-user" class="btn btn-success btn-sm">
+						<i class="fa fa-plus mr-1"></i>Create User
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+
+	<!-- Existing Users Table -->
+	<div class="card mb-3">
+		<div class="card-header py-2 d-flex justify-content-between align-items-center">
+			<strong><i class="fa fa-users mr-2"></i>Registered Users</strong>
+			<small class="text-muted">Break-glass local <code>admin</code> is configured in Settings &rarr; General</small>
+		</div>
+		<div class="card-body p-0">
+			<div class="table-responsive">
+				<table class="table table-sm table-striped table-bordered mb-0 small" id="users-table">
+					<thead class="thead-light">
+						<tr>
+							<th>User</th>
+							<th>Function</th>
+							<th>Enabled</th>
+							<th>Last Password Change (UTC)</th>
+							<th>Status</th>
+							<th>Actions</th>
+						</tr>
+					</thead>
+					<tbody id="users-tbody"></tbody>
+				</table>
+			</div>
+		</div>
+	</div>
+
+</div>
+
+<!-- Reset Password Modal -->
+<div class="modal fade" id="resetPasswordModal" tabindex="-1" role="dialog" aria-labelledby="resetPasswordModalLabel" aria-hidden="true">
+	<div class="modal-dialog modal-sm" role="document">
+		<div class="modal-content">
+			<div class="modal-header py-2">
+				<h6 class="modal-title" id="resetPasswordModalLabel">Reset Password: <span id="reset-modal-username"></span></h6>
+				<button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+			</div>
+			<div class="modal-body">
+				<input type="hidden" id="reset-modal-userid">
+				<div class="form-group mb-2">
+					<label for="reset-modal-password" class="small font-weight-bold mb-1">New Temporary Password</label>
+					<div class="input-group input-group-sm">
+						<input type="password" id="reset-modal-password" class="form-control" autocomplete="new-password">
+						<div class="input-group-append">
+							<button type="button" class="btn btn-outline-secondary btn-toggle-password" data-target="#reset-modal-password">
+								<i class="fa fa-eye"></i>
+							</button>
+						</div>
+					</div>
+				</div>
+				<div class="custom-control custom-checkbox mb-2">
+					<input type="checkbox" class="custom-control-input" id="reset-modal-must-change" checked>
+					<label class="custom-control-label small" for="reset-modal-must-change">Require password change on next login</label>
+				</div>
+				<div class="text-danger small" id="reset-modal-error" style="display: none;"></div>
+			</div>
+			<div class="modal-footer py-2">
+				<button type="button" class="btn btn-outline-secondary btn-sm" data-dismiss="modal">Cancel</button>
+				<button type="button" class="btn btn-warning btn-sm" id="btn-confirm-reset">Reset Password</button>
+			</div>
+		</div>
+	</div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+const INITIAL_USERS = {{ users | tojson }};
+const USER_ROLES = {{ roles | tojson }};
+</script>
+<script src="/static/js/users.js"></script>
+{% endblock %}

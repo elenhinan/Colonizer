@@ -1,10 +1,16 @@
-from flask import Blueprint, current_app, render_template, request, jsonify, g
+from flask import Blueprint, current_app, render_template, request, jsonify, g, abort
 from webdaemon.model import Settleplate
 from webdaemon.database import db
 from webdaemon.barcodeparser import Decoder
 from webdaemon.audit import record_event, snapshot_settleplate, should_audit_creation
 
 blueprint = Blueprint("register",__name__,url_prefix="/settleplate")
+
+
+@blueprint.before_request
+def _require_operator_or_admin():
+	if getattr(g, 'isObserver', False):
+		abort(403)
 
 @blueprint.route('/register', methods=['GET', 'POST'])
 def register():

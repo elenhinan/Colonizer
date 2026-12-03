@@ -70,6 +70,7 @@
 									id="{{ field_id }}"
 									data-key="{{ field.key }}"
 									data-type="password"
+									{% if field.placeholder %}placeholder="{{ field.placeholder }}"{% endif %}
 									value="{{ general_config[field.key] }}"
 									autocomplete="new-password">
 								<div class="input-group-append">

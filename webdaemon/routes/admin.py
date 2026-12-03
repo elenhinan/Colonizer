@@ -9,10 +9,20 @@ from flask import Blueprint, current_app, render_template, g, abort, request, js
 from sqlalchemy import or_
 from settings import settings
 from webdaemon.barcodeparser import Decoder, EDITABLE_CATEGORIES
-from webdaemon.database import test_db_connection, reconnect_database
-from webdaemon.model import AuditLog
+from webdaemon.database import db, test_db_connection, reconnect_database
+from webdaemon.model import AuditLog, User, USER_ROLES
 from webdaemon.status import servicemonitor
-from webdaemon.audit import safe_record_config_change
+from webdaemon.audit import safe_record_config_change, record_event, record_field_changes
+from webdaemon.auth import (
+	get_password_policy,
+	hash_password,
+	is_password_hash,
+	is_user_locked,
+	is_password_expired,
+	utcnow_naive,
+	validate_password_policy,
+	validate_username,
+)
 
 blueprint = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -26,10 +36,11 @@ GENERAL_GROUPS = [
 		'fields': [
 			{
 				'key': 'adminpwd',
-				'label': 'Admin Password',
+				'label': 'Admin Password (Break-Glass)',
 				'type': 'password',
-				'default': 'admin',
-				'description': 'Password required to sign in as the admin user.',
+				'default': '',
+				'placeholder': 'Leave blank to keep current password',
+				'description': 'Hashed break-glass password for the local admin account stored in config JSON. Leave blank to keep existing password.',
 			},
 			{
 				'key': 'user_min',
@@ -62,6 +73,60 @@ GENERAL_GROUPS = [
 				'min': 0,
 				'default': 3600,
 				'description': 'Time window in seconds during which the registering user can still edit a plate.',
+			},
+		],
+	},
+	{
+		'id': 'password_policy',
+		'title': 'Password Policy & Lockout',
+		'icon': 'fa-key',
+		'fields': [
+			{
+				'key': 'password_min_length',
+				'label': 'Minimum Password Length',
+				'type': 'int',
+				'min': 4,
+				'default': 8,
+				'description': 'Minimum number of characters required for user and admin passwords.',
+			},
+			{
+				'key': 'password_require_complexity',
+				'label': 'Require Password Complexity',
+				'type': 'bool',
+				'default': True,
+				'description': 'Require at least one uppercase letter, one lowercase letter, and one digit.',
+			},
+			{
+				'key': 'password_max_age_days',
+				'label': 'Max Password Age (days)',
+				'type': 'int',
+				'min': 0,
+				'default': 90,
+				'description': 'Days before a user is required to change their password (0 = never expires).',
+			},
+			{
+				'key': 'password_min_age_hours',
+				'label': 'Min Time Between Changes (hours)',
+				'type': 'int',
+				'min': 0,
+				'default': 0,
+				'description': 'Minimum hours a user must wait before changing their password again (0 = no wait).',
+			},
+			{
+				'key': 'max_failed_logins',
+				'label': 'Max Failed Login Attempts',
+				'type': 'int',
+				'min': 0,
+				'default': 5,
+				'description': 'Consecutive failed logins before temporarily locking the account (0 = disabled).',
+			},
+			{
+				'key': 'lockout_minutes',
+				'label': 'Lockout Duration (minutes)',
+				'type': 'int',
+				'min': 1,
+				'default': 15,
+				'description': 'How many minutes an account stays locked after reaching max failed login attempts.',
 			},
 		],
 	},
@@ -281,7 +346,7 @@ def _validate_general_payload(incoming: dict):
 			if not isinstance(val, str):
 				field_errors[key] = 'Must be a text value.'
 				continue
-			if key in ('adminpwd', 'mountpoint', 'savepath') and val.strip() == '':
+			if key in ('mountpoint', 'savepath') and val.strip() == '':
 				field_errors[key] = 'This field is required.'
 				continue
 			cleaned[key] = val
@@ -292,9 +357,6 @@ def _validate_general_payload(incoming: dict):
 
 	if cleaned.get('positive_test_required') and not cleaned.get('positive_test_location', '').strip():
 		field_errors['positive_test_location'] = 'Required when Positive Control Test is enabled.'
-
-	if cleaned.get('db_type', '').lower() not in ('postgresql', 'postgres') and not cleaned.get('driver', '').strip():
-		field_errors['driver'] = 'ODBC Driver is required for MSSQL.'
 
 	return cleaned, field_errors
 
@@ -349,7 +411,10 @@ def admin_settings():
 	current_general = settings['general']
 	general_config = {}
 	for key, spec in GENERAL_FIELD_MAP.items():
-		general_config[key] = current_general.get(key, spec['default'])
+		if key == 'adminpwd':
+			general_config[key] = ''
+		else:
+			general_config[key] = current_general.get(key, spec['default'])
 
 	return render_template(
 		'settings.html',
@@ -369,6 +434,15 @@ def admin_settings_save():
 		return jsonify({'ok': False, 'error': 'Invalid request payload: expected general object.'}), 400
 
 	cleaned, field_errors = _validate_general_payload(incoming)
+	new_adminpwd = cleaned.pop('adminpwd', '')
+	if new_adminpwd:
+		min_len = cleaned.get('password_min_length', int(settings['general'].get('password_min_length', 8)))
+		req_complex = cleaned.get('password_require_complexity', bool(settings['general'].get('password_require_complexity', True)))
+		if len(new_adminpwd) < min_len:
+			field_errors['adminpwd'] = f'Password must be at least {min_len} characters long.'
+		elif req_complex and not (any(c.isupper() for c in new_adminpwd) and any(c.islower() for c in new_adminpwd) and any(c.isdigit() for c in new_adminpwd)):
+			field_errors['adminpwd'] = 'Password must contain at least one uppercase letter, one lowercase letter, and one digit.'
+
 	if field_errors:
 		return jsonify({
 			'ok': False,
@@ -379,6 +453,10 @@ def admin_settings_save():
 	old_general = dict(settings['general'])
 	updated_general = dict(old_general)
 	updated_general.update(cleaned)
+	if new_adminpwd:
+		updated_general['adminpwd'] = hash_password(new_adminpwd)
+	elif updated_general.get('adminpwd') and not is_password_hash(updated_general['adminpwd']):
+		updated_general['adminpwd'] = hash_password(updated_general['adminpwd'])
 	settings['general'] = updated_general
 	backup_path = settings.save()
 	current_app.config['PERMANENT_SESSION_LIFETIME'] = updated_general['timeout']
@@ -390,9 +468,10 @@ def admin_settings_save():
 		reason=payload.get('reason'),
 	)
 
+	response_general = {key: ('' if key == 'adminpwd' else updated_general[key]) for key in GENERAL_FIELD_MAP}
 	return jsonify({
 		'ok': True,
-		'general': {key: updated_general[key] for key in GENERAL_FIELD_MAP},
+		'general': response_general,
 		'saved_file': os.path.basename(settings._filepath),
 		'backup_file': os.path.basename(backup_path),
 	})
@@ -556,8 +635,12 @@ def admin_barcodes_save():
 	})
 
 
-AUDIT_ACTIONS = ['CREATE', 'SCAN', 'CAPTURE', 'UPDATE', 'INVALIDATE', 'DELETE', 'CONFIG_CHANGE', 'LOGIN', 'LOGIN_FAILED', 'LOGOUT']
-AUDIT_ENTITY_TYPES = ['Settleplate', 'ImageCapture', 'Config:general', 'Config:db', 'Config:regex', 'Config:camera', 'Auth']
+AUDIT_ACTIONS = [
+	'CREATE', 'SCAN', 'CAPTURE', 'UPDATE', 'INVALIDATE', 'DELETE',
+	'CONFIG_CHANGE', 'LOGIN', 'LOGIN_FAILED', 'LOGOUT',
+	'USER_CREATE', 'USER_UPDATE', 'PASSWORD_CHANGE', 'PASSWORD_RESET', 'USER_UNLOCK',
+]
+AUDIT_ENTITY_TYPES = ['Settleplate', 'ImageCapture', 'User', 'Config:general', 'Config:db', 'Config:regex', 'Config:camera', 'Auth']
 
 
 def _build_audit_query(args):
@@ -674,3 +757,185 @@ def admin_audit_export():
 		mimetype='text/csv; charset=utf-8',
 		headers={'Content-Disposition': f'attachment; filename="{filename}"'},
 	)
+
+
+def _serialize_user_row(user: User) -> dict:
+	return {
+		'id': user.ID,
+		'username': user.Username,
+		'role': user.Role,
+		'enabled': bool(user.Enabled),
+		'password_changed_at': user.PasswordChangedAt.strftime('%Y-%m-%d %H:%M:%S') if user.PasswordChangedAt else '',
+		'must_change_password': bool(user.MustChangePassword),
+		'expired': is_password_expired(user),
+		'locked': is_user_locked(user),
+		'failed_attempts': user.FailedLoginAttempts or 0,
+		'is_self': user.Username == g.username,
+	}
+
+
+@blueprint.route('/users', methods=['GET'])
+def admin_users():
+	if not g.isAdmin:
+		abort(404)
+
+	users = User.query.order_by(User.Username.asc()).all()
+	user_rows = [_serialize_user_row(u) for u in users]
+	return render_template(
+		'users.html',
+		users=user_rows,
+		roles=USER_ROLES,
+		policy=get_password_policy(),
+	)
+
+
+@blueprint.route('/users/create', methods=['POST'])
+def admin_users_create():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	username = (payload.get('username') or '').strip()
+	role = (payload.get('role') or 'operator').strip().lower()
+	enabled = bool(payload.get('enabled', True))
+	password = payload.get('password') or ''
+	must_change = bool(payload.get('must_change_password', True))
+
+	field_errors = {}
+	ok_user, err_user = validate_username(username)
+	if not ok_user:
+		field_errors['username'] = err_user
+	elif User.query.filter_by(Username=username).first() is not None:
+		field_errors['username'] = f"User '{username}' already exists."
+
+	if role not in USER_ROLES:
+		field_errors['role'] = f"Role must be one of: {', '.join(USER_ROLES)}."
+
+	ok_pwd, err_pwd = validate_password_policy(password)
+	if not ok_pwd:
+		field_errors['password'] = err_pwd
+
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields.',
+			'field_errors': field_errors,
+		}), 400
+
+	now = utcnow_naive()
+	user = User(
+		Username=username,
+		Role=role,
+		Enabled=enabled,
+		PasswordHash=hash_password(password),
+		PasswordChangedAt=now,
+		MustChangePassword=must_change,
+		CreatedAt=now,
+	)
+	db.session.add(user)
+	record_event(
+		action='USER_CREATE',
+		entity_type='User',
+		entity_id=username,
+		new_value={'Role': role, 'Enabled': enabled, 'MustChangePassword': must_change},
+	)
+	db.session.commit()
+
+	return jsonify({'ok': True, 'user': _serialize_user_row(user)})
+
+
+@blueprint.route('/users/<int:user_id>/update', methods=['POST'])
+def admin_users_update(user_id):
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	user = User.query.get(user_id)
+	if user is None:
+		return jsonify({'ok': False, 'error': 'User not found.'}), 404
+
+	payload = request.get_json(silent=True) or {}
+	new_role = (payload.get('role') or user.Role).strip().lower()
+	new_enabled = bool(payload.get('enabled', user.Enabled))
+
+	if new_role not in USER_ROLES:
+		return jsonify({'ok': False, 'error': f"Role must be one of: {', '.join(USER_ROLES)}."}), 400
+
+	if user.Username == g.username and (not new_enabled or new_role != 'admin'):
+		return jsonify({'ok': False, 'error': 'You cannot disable or demote your own active admin account.'}), 400
+
+	before = {'Role': user.Role, 'Enabled': bool(user.Enabled)}
+	after = {'Role': new_role, 'Enabled': new_enabled}
+
+	user.Role = new_role
+	user.Enabled = new_enabled
+	db.session.add(user)
+	record_field_changes(
+		action='USER_UPDATE',
+		entity_type='User',
+		entity_id=user.Username,
+		old_dict=before,
+		new_dict=after,
+	)
+	db.session.commit()
+
+	return jsonify({'ok': True, 'user': _serialize_user_row(user)})
+
+
+@blueprint.route('/users/<int:user_id>/reset-password', methods=['POST'])
+def admin_users_reset_password(user_id):
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	user = User.query.get(user_id)
+	if user is None:
+		return jsonify({'ok': False, 'error': 'User not found.'}), 404
+
+	payload = request.get_json(silent=True) or {}
+	new_password = payload.get('password') or ''
+	must_change = bool(payload.get('must_change_password', True))
+
+	ok_pwd, err_pwd = validate_password_policy(new_password)
+	if not ok_pwd:
+		return jsonify({'ok': False, 'error': err_pwd}), 400
+
+	user.PasswordHash = hash_password(new_password)
+	user.PasswordChangedAt = utcnow_naive()
+	user.MustChangePassword = must_change
+	user.FailedLoginAttempts = 0
+	user.LockedUntil = None
+	db.session.add(user)
+	record_event(
+		action='PASSWORD_RESET',
+		entity_type='User',
+		entity_id=user.Username,
+		field_name='PasswordHash',
+		old_value='***',
+		new_value='***',
+		reason='Admin password reset',
+	)
+	db.session.commit()
+
+	return jsonify({'ok': True, 'user': _serialize_user_row(user)})
+
+
+@blueprint.route('/users/<int:user_id>/unlock', methods=['POST'])
+def admin_users_unlock(user_id):
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	user = User.query.get(user_id)
+	if user is None:
+		return jsonify({'ok': False, 'error': 'User not found.'}), 404
+
+	user.FailedLoginAttempts = 0
+	user.LockedUntil = None
+	db.session.add(user)
+	record_event(
+		action='USER_UNLOCK',
+		entity_type='User',
+		entity_id=user.Username,
+		reason='Admin unlocked account',
+	)
+	db.session.commit()
+
+	return jsonify({'ok': True, 'user': _serialize_user_row(user)})

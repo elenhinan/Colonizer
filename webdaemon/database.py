@@ -112,7 +112,7 @@ def reconnect_database(app):
 	create_database(app)
 
 def create_database(app):
-	from webdaemon.model import Settleplate, AuditLog, SettleplateDeleted
+	from webdaemon.model import Settleplate, AuditLog, SettleplateDeleted, User
 
 	def _create():
 		try:
