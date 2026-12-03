@@ -3,8 +3,9 @@ from datetime import datetime
 #from webdaemon import app
 from flask import Blueprint, current_app, render_template, request, session, jsonify, redirect, make_response, g
 import hwlayer.client
-from webdaemon.model import Settleplate
+from webdaemon.model import Settleplate, SettleplateDeleted
 from webdaemon.imagetools import *
+from webdaemon.audit import safe_record_image_capture
 from settings import settings
 
 blueprint = Blueprint("images",__name__,url_prefix="/images")
@@ -60,6 +61,13 @@ def live():
 def get_image(image_id):
 	sp = Settleplate.query.get(int(image_id))
 	if sp is None:
+		sp = (
+			SettleplateDeleted.query
+			.filter_by(OriginalID=int(image_id))
+			.order_by(SettleplateDeleted.ArchiveID.desc())
+			.first()
+		)
+	if sp is None:
 		return redirect("/static/settleplate.svg")
 	elif sp.Image is None:
 		return redirect("/static/settleplate.svg")
@@ -85,6 +93,12 @@ def save_image():
 			img_out = session['image_jpeg']
 			current_app.logger.info(f'User {g.username} saving image to: {filename} ({len(img_out)/1024} kB)')
 			f.write(img_out)
+		safe_record_image_capture(
+			filepath=filepath,
+			image_bytes=img_out,
+			batch=data.get('batch'),
+			capture_timestamp=session.get('image_timestamp'),
+		)
 	except Exception as error:
 		current_app.logger.error('Failed to write image: %s'%error)
 		return jsonify({'saved':False, 'error':str(error)})

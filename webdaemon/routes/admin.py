@@ -1,11 +1,18 @@
+import csv
+import io
+import math
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from threading import Thread
-from flask import Blueprint, current_app, render_template, g, abort, request, jsonify
+from flask import Blueprint, current_app, render_template, g, abort, request, jsonify, Response
+from sqlalchemy import or_
 from settings import settings
 from webdaemon.barcodeparser import Decoder, EDITABLE_CATEGORIES
 from webdaemon.database import test_db_connection, reconnect_database
+from webdaemon.model import AuditLog
 from webdaemon.status import servicemonitor
+from webdaemon.audit import safe_record_config_change
 
 blueprint = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -123,7 +130,7 @@ GENERAL_GROUPS = [
 	},
 	{
 		'id': 'server',
-		'title': 'Server Mode',
+		'title': 'Server & Audit',
 		'icon': 'fa-server',
 		'fields': [
 			{
@@ -132,6 +139,20 @@ GENERAL_GROUPS = [
 				'type': 'bool',
 				'default': False,
 				'description': 'Displays the [TEST SERVER] banner and test theme styling in the web interface.',
+			},
+			{
+				'key': 'audit_log_creation',
+				'label': 'Audit Log Plate Creation',
+				'type': 'bool',
+				'default': False,
+				'description': 'Also log initial plate registration (CREATE) and scan (SCAN) events in AUDIT_LOG. Edits, invalidations, config changes, and logins are always logged.',
+			},
+			{
+				'key': 'audit_log_image_capture',
+				'label': 'Audit Log Camera Captures',
+				'type': 'bool',
+				'default': False,
+				'description': 'Log photos saved via /images/capture with full file path, SHA-256 hash, username, and timestamp in AUDIT_LOG.',
 			},
 		],
 	},
@@ -337,11 +358,19 @@ def admin_settings_save():
 			'field_errors': field_errors,
 		}), 400
 
-	updated_general = dict(settings['general'])
+	old_general = dict(settings['general'])
+	updated_general = dict(old_general)
 	updated_general.update(cleaned)
 	settings['general'] = updated_general
 	backup_path = settings.save()
 	current_app.config['PERMANENT_SESSION_LIFETIME'] = updated_general['timeout']
+	safe_record_config_change(
+		'general',
+		old_general,
+		updated_general,
+		entity_id=os.path.basename(settings._filepath),
+		reason=payload.get('reason'),
+	)
 
 	return jsonify({
 		'ok': True,
@@ -405,7 +434,8 @@ def admin_database_save():
 			'field_errors': field_errors,
 		}), 400
 
-	updated_db = dict(settings['db'])
+	old_db = dict(settings['db'])
+	updated_db = dict(old_db)
 	for key, val in cleaned.items():
 		if key == 'arg' and val == '' and 'arg' not in updated_db:
 			continue
@@ -417,6 +447,13 @@ def admin_database_save():
 	reconnect_database(app_obj)
 	if servicemonitor._app is not None:
 		Thread(target=servicemonitor.check_services, daemon=True).start()
+	safe_record_config_change(
+		'db',
+		old_db,
+		updated_db,
+		entity_id=os.path.basename(settings._filepath),
+		reason=payload.get('reason'),
+	)
 
 	return jsonify({
 		'ok': True,
@@ -475,12 +512,20 @@ def admin_barcodes_save():
 			'pattern_errors': errors,
 		}), 400
 
-	updated_regex = dict(settings['regex'])
+	old_regex = dict(settings['regex'])
+	updated_regex = dict(old_regex)
 	for cat in EDITABLE_CATEGORIES:
 		updated_regex[cat] = cleaned[cat]
 	settings['regex'] = updated_regex
 	backup_path = settings.save()
 	Decoder.update_regexp()
+	safe_record_config_change(
+		'regex',
+		old_regex,
+		updated_regex,
+		entity_id=os.path.basename(settings._filepath),
+		reason=payload.get('reason'),
+	)
 
 	return jsonify({
 		'ok': True,
@@ -489,3 +534,123 @@ def admin_barcodes_save():
 		'saved_file': os.path.basename(settings._filepath),
 		'backup_file': os.path.basename(backup_path),
 	})
+
+
+AUDIT_ACTIONS = ['CREATE', 'SCAN', 'CAPTURE', 'UPDATE', 'INVALIDATE', 'DELETE', 'CONFIG_CHANGE', 'LOGIN', 'LOGIN_FAILED', 'LOGOUT']
+AUDIT_ENTITY_TYPES = ['Settleplate', 'ImageCapture', 'Config:general', 'Config:db', 'Config:regex', 'Config:camera', 'Auth']
+
+
+def _build_audit_query(args):
+	query = AuditLog.query
+	from_date = (args.get('from_date') or '').strip()
+	to_date = (args.get('to_date') or '').strip()
+	username = (args.get('username') or '').strip()
+	action = (args.get('action') or '').strip()
+	entity_type = (args.get('entity_type') or '').strip()
+	search_q = (args.get('q') or '').strip()
+
+	if from_date:
+		try:
+			dt_from = datetime.strptime(from_date, '%Y-%m-%d')
+			query = query.filter(AuditLog.Timestamp >= dt_from)
+		except ValueError:
+			pass
+	if to_date:
+		try:
+			dt_to = datetime.strptime(to_date, '%Y-%m-%d') + timedelta(days=1)
+			query = query.filter(AuditLog.Timestamp < dt_to)
+		except ValueError:
+			pass
+	if username:
+		query = query.filter(AuditLog.Username.ilike(f'%{username}%'))
+	if action:
+		query = query.filter(AuditLog.Action == action)
+	if entity_type:
+		query = query.filter(AuditLog.EntityType == entity_type)
+	if search_q:
+		like_q = f'%{search_q}%'
+		query = query.filter(or_(
+			AuditLog.EntityID.ilike(like_q),
+			AuditLog.FieldName.ilike(like_q),
+			AuditLog.OldValue.ilike(like_q),
+			AuditLog.NewValue.ilike(like_q),
+			AuditLog.Reason.ilike(like_q),
+		))
+
+	filters = {
+		'from_date': from_date,
+		'to_date': to_date,
+		'username': username,
+		'action': action,
+		'entity_type': entity_type,
+		'q': search_q,
+	}
+	return query.order_by(AuditLog.Timestamp.desc(), AuditLog.ID.desc()), filters
+
+
+@blueprint.route('/audit', methods=['GET'])
+def admin_audit():
+	if not g.isAdmin:
+		abort(404)
+
+	per_page = 50
+	try:
+		page = max(1, int(request.args.get('page', 1)))
+	except ValueError:
+		page = 1
+
+	query, filters = _build_audit_query(request.args)
+	total_count = query.count()
+	total_pages = max(1, math.ceil(total_count / per_page))
+	page = min(page, total_pages)
+	entries = query.offset((page - 1) * per_page).limit(per_page).all()
+
+	return render_template(
+		'audit.html',
+		entries=entries,
+		page=page,
+		total_pages=total_pages,
+		total_count=total_count,
+		filters=filters,
+		actions=AUDIT_ACTIONS,
+		entity_types=AUDIT_ENTITY_TYPES,
+	)
+
+
+@blueprint.route('/audit/export', methods=['GET'])
+def admin_audit_export():
+	if not g.isAdmin:
+		abort(404)
+
+	query, _ = _build_audit_query(request.args)
+	entries = query.all()
+
+	buf = io.StringIO()
+	writer = csv.writer(buf)
+	writer.writerow([
+		'ID', 'Timestamp_UTC', 'Username', 'Action', 'EntityType',
+		'EntityID', 'FieldName', 'OldValue', 'NewValue', 'Reason',
+		'RemoteAddr', 'AppVersion',
+	])
+	for e in entries:
+		writer.writerow([
+			e.ID,
+			e.Timestamp.strftime('%Y-%m-%d %H:%M:%S') if e.Timestamp else '',
+			e.Username or '',
+			e.Action or '',
+			e.EntityType or '',
+			e.EntityID or '',
+			e.FieldName or '',
+			'' if e.OldValue is None else e.OldValue,
+			'' if e.NewValue is None else e.NewValue,
+			e.Reason or '',
+			e.RemoteAddr or '',
+			e.AppVersion or '',
+		])
+
+	filename = f"colonizer_audit_{datetime.now(timezone.utc).strftime('%Y-%m-%d')}.csv"
+	return Response(
+		buf.getvalue(),
+		mimetype='text/csv; charset=utf-8',
+		headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+	)

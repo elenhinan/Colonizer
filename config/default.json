@@ -39,7 +39,9 @@
       "sameuser": true,
       "testserver": false,
       "positive_test_required": true,
-      "positive_test_location": "PositiveTest"
+      "positive_test_location": "PositiveTest",
+      "audit_log_creation": false,
+      "audit_log_image_capture": false
    },
    "users": {
       "admin": "admin"

@@ -14,6 +14,7 @@ from webdaemon.camtools import (
 	analyze_white_paper,
 )
 from settings import settings
+from webdaemon.audit import safe_record_config_change
 
 blueprint = Blueprint("calibrate", __name__, url_prefix="/calibrate")
 
@@ -490,7 +491,8 @@ def calibrate_save():
 		return jsonify({"ok": False, "error": "No calibration settings in session."}), 400
 
 	try:
-		cam_cfg = copy.deepcopy(settings['camera'])
+		old_cam = copy.deepcopy(settings['camera'])
+		cam_cfg = copy.deepcopy(old_cam)
 		for section, values in cal.items():
 			if not isinstance(cam_cfg.get(section), dict):
 				cam_cfg[section] = {}
@@ -498,6 +500,12 @@ def calibrate_save():
 
 		settings['camera'] = cam_cfg
 		backup_path = settings.save()
+		safe_record_config_change(
+			'camera',
+			old_cam,
+			cam_cfg,
+			entity_id=os.path.basename(settings._filepath),
+		)
 		saved_copy = copy.deepcopy(cal)
 		session['capture_settings'] = {}
 		session.modified = True

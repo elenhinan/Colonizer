@@ -2,6 +2,7 @@ from datetime import datetime
 from flask import Blueprint, current_app, render_template, request, jsonify, session, g
 from webdaemon.model import Settleplate, SettleplateForm
 from webdaemon.database import db
+from webdaemon.audit import record_event, snapshot_settleplate, compute_image_hash, should_audit_creation
 from settings import settings
 
 blueprint = Blueprint("scan",__name__,url_prefix="/settleplate")
@@ -31,11 +32,20 @@ def scan():
 			sp.Location = plateinfo.Location
 			sp.Batch = plateinfo.Batch
 			sp.Image = session['image_jpeg']
+			sp.ImageHash = compute_image_hash(sp.Image)
 			sp.Colonies = data['colonies'].encode('utf8')
 			#for key, value in sp.__dict__.items():
 			#	current_app.logger.debug(f'SP[{key}]: {value} ({type(value)})')
 			try:
 				db.session.add(sp)
+				if should_audit_creation():
+					db.session.flush()
+					record_event(
+						action='SCAN',
+						entity_type='Settleplate',
+						entity_id=sp.ID,
+						new_value=snapshot_settleplate(sp),
+					)
 				db.session.commit()
 			except Exception as e:
 				db.session.rollback()

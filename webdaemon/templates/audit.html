@@ -1,0 +1,151 @@
+{% extends "interface.html" %}
+
+{% block page_content %}
+<div id="audit-trail-page" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px;">
+
+	<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 pb-2 border-bottom">
+		<div>
+			<h4 class="mb-0 d-inline-block mr-2">Audit Trail</h4>
+			<span class="badge badge-info">{{ total_count }} record{{ '' if total_count == 1 else 's' }}</span>
+		</div>
+		<div class="d-flex align-items-center mt-2 mt-sm-0">
+			<a class="btn btn-outline-success btn-sm"
+				href="{{ url_for('admin.admin_audit_export', **filters) }}">
+				<i class="fa fa-file-csv mr-1"></i>Export CSV
+			</a>
+		</div>
+	</div>
+
+	<!-- Filter Bar -->
+	<div class="card mb-3">
+		<div class="card-body p-2">
+			<form method="get" action="{{ url_for('admin.admin_audit') }}" class="form-row align-items-end">
+				<div class="col-sm-6 col-md-2 mb-2">
+					<label class="small font-weight-bold mb-1" for="filter-from">From (UTC)</label>
+					<input type="date" id="filter-from" name="from_date" class="form-control form-control-sm" value="{{ filters.from_date }}">
+				</div>
+				<div class="col-sm-6 col-md-2 mb-2">
+					<label class="small font-weight-bold mb-1" for="filter-to">To (UTC)</label>
+					<input type="date" id="filter-to" name="to_date" class="form-control form-control-sm" value="{{ filters.to_date }}">
+				</div>
+				<div class="col-sm-6 col-md-2 mb-2">
+					<label class="small font-weight-bold mb-1" for="filter-user">User</label>
+					<input type="text" id="filter-user" name="username" class="form-control form-control-sm" placeholder="Username" value="{{ filters.username }}">
+				</div>
+				<div class="col-sm-6 col-md-2 mb-2">
+					<label class="small font-weight-bold mb-1" for="filter-action">Action</label>
+					<select id="filter-action" name="action" class="form-control form-control-sm">
+						<option value="">All</option>
+						{% for act in actions %}
+						<option value="{{ act }}" {% if filters.action == act %}selected{% endif %}>{{ act }}</option>
+						{% endfor %}
+					</select>
+				</div>
+				<div class="col-sm-6 col-md-2 mb-2">
+					<label class="small font-weight-bold mb-1" for="filter-entity">Entity</label>
+					<select id="filter-entity" name="entity_type" class="form-control form-control-sm">
+						<option value="">All</option>
+						{% for et in entity_types %}
+						<option value="{{ et }}" {% if filters.entity_type == et %}selected{% endif %}>{{ et }}</option>
+						{% endfor %}
+					</select>
+				</div>
+				<div class="col-sm-6 col-md-2 mb-2">
+					<label class="small font-weight-bold mb-1" for="filter-q">Search</label>
+					<input type="text" id="filter-q" name="q" class="form-control form-control-sm" placeholder="ID, field, reason..." value="{{ filters.q }}">
+				</div>
+				<div class="col-12 d-flex justify-content-end">
+					<a href="{{ url_for('admin.admin_audit') }}" class="btn btn-outline-secondary btn-sm mr-2">Reset</a>
+					<button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-filter mr-1"></i>Filter</button>
+				</div>
+			</form>
+		</div>
+	</div>
+
+	<!-- Audit Table -->
+	<div class="card mb-3">
+		<div class="card-body p-0">
+			<div class="table-responsive">
+				<table class="table table-sm table-striped table-bordered mb-0 small">
+					<thead class="thead-light">
+						<tr>
+							<th class="text-nowrap">Timestamp (UTC)</th>
+							<th>User</th>
+							<th>Action</th>
+							<th>Entity</th>
+							<th>Field</th>
+							<th>Old Value</th>
+							<th>New Value</th>
+							<th>Reason</th>
+							<th>IP</th>
+						</tr>
+					</thead>
+					<tbody>
+						{% if entries %}
+						{% for entry in entries %}
+						<tr>
+							<td class="text-monospace text-nowrap">{{ entry.Timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+							<td class="text-nowrap">{{ entry.Username }}</td>
+							<td class="text-nowrap">
+								{% if entry.Action in ('DELETE', 'INVALIDATE', 'LOGIN_FAILED') %}
+								<span class="badge badge-danger">{{ entry.Action }}</span>
+								{% elif entry.Action in ('UPDATE', 'CONFIG_CHANGE') %}
+								<span class="badge badge-warning">{{ entry.Action }}</span>
+								{% elif entry.Action in ('CREATE', 'SCAN', 'CAPTURE', 'LOGIN') %}
+								<span class="badge badge-success">{{ entry.Action }}</span>
+								{% else %}
+								<span class="badge badge-secondary">{{ entry.Action }}</span>
+								{% endif %}
+							</td>
+							<td class="text-monospace text-nowrap">
+								{% if entry.EntityType == 'Settleplate' and entry.EntityID %}
+								<a href="/settleplate/{{ entry.EntityID }}">{{ entry.EntityType }}#{{ entry.EntityID }}</a>
+								{% else %}
+								{{ entry.EntityType }}{% if entry.EntityID %}#{{ entry.EntityID }}{% endif %}
+								{% endif %}
+							</td>
+							<td class="text-monospace">{{ entry.FieldName or '-' }}</td>
+							<td class="text-monospace text-break" style="max-width: 220px;">{{ entry.OldValue if entry.OldValue is not none else '-' }}</td>
+							<td class="text-monospace text-break" style="max-width: 220px;">{{ entry.NewValue if entry.NewValue is not none else '-' }}</td>
+							<td class="text-break" style="max-width: 220px;">{{ entry.Reason or '-' }}</td>
+							<td class="text-monospace text-nowrap">{{ entry.RemoteAddr or '-' }}</td>
+						</tr>
+						{% endfor %}
+						{% else %}
+						<tr>
+							<td colspan="9" class="text-center text-muted py-3">No audit entries match the current filters.</td>
+						</tr>
+						{% endif %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+	</div>
+
+	{% if total_pages > 1 %}
+	<nav aria-label="Audit trail pagination">
+		<ul class="pagination pagination-sm justify-content-center mb-2">
+			<li class="page-item {% if page <= 1 %}disabled{% endif %}">
+				<a class="page-link" href="{{ url_for('admin.admin_audit', page=page-1, **filters) }}">Previous</a>
+			</li>
+			<li class="page-item disabled">
+				<span class="page-link">Page {{ page }} of {{ total_pages }}</span>
+			</li>
+			<li class="page-item {% if page >= total_pages %}disabled{% endif %}">
+				<a class="page-link" href="{{ url_for('admin.admin_audit', page=page+1, **filters) }}">Next</a>
+			</li>
+		</ul>
+	</nav>
+	{% endif %}
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+$(document).ready(function () {
+	$('#nav_settings').addClass('active');
+});
+</script>
+{% endblock %}

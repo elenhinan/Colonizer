@@ -7,6 +7,9 @@ $(document).ready(function() {
          "batch="+$("#batch").val(),
          "name="+$("#name").val()
       ];
+      if ($("#show_invalidated").is(":checked")) {
+         params.push("show_invalidated=1");
+      }
       // reload page with new search
       window.location.href =
            window.location.pathname +

@@ -2,6 +2,7 @@ from flask import Blueprint, current_app, render_template, request, jsonify, g
 from webdaemon.model import Settleplate
 from webdaemon.database import db
 from webdaemon.barcodeparser import Decoder
+from webdaemon.audit import record_event, snapshot_settleplate, should_audit_creation
 
 blueprint = Blueprint("register",__name__,url_prefix="/settleplate")
 
@@ -27,6 +28,14 @@ def register():
 		new_sp.Counts = -1
 		try:
 			db.session.add(new_sp)
+			if should_audit_creation():
+				db.session.flush()
+				record_event(
+					action='CREATE',
+					entity_type='Settleplate',
+					entity_id=new_sp.ID,
+					new_value=snapshot_settleplate(new_sp),
+				)
 			db.session.commit()
 		except Exception as e:
 			db.session.rollback()

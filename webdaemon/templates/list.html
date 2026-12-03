@@ -1,7 +1,7 @@
 {% extends "interface.html" %}
 
 {% block page_content %}
-<div class="row justify-content-between">
+<div class="row justify-content-between align-items-center">
 	<div class="col-auto form-group">
 		<div class="input-group">
 			<div class="input-group-prepend"><label class="input-group-text">From</label></div>
@@ -20,15 +20,26 @@
 			<input type="text" class="form-control" id="batch" size=10 value="{{batch}}">
 		</div>
 	</div>
-	<div class="col-auto">
+	{% if g.isAdmin %}
+	<div class="col-auto form-group">
+		<div class="custom-control custom-checkbox">
+			<input type="checkbox" class="custom-control-input" id="show_invalidated" {% if show_invalidated %}checked{% endif %}>
+			<label class="custom-control-label small" for="show_invalidated">Show invalidated</label>
+		</div>
+	</div>
+	{% endif %}
+	<div class="col-auto form-group">
 		<button class="btn btn-primary" type="button" id="search">Search</button>
 	</div>
 </div>
+{% if reason_error %}
+<div class="alert alert-danger py-2" role="alert">{{ reason_error }}</div>
+{% endif %}
 <div class="settleplate-list"><form class="form" method="post">
 	<table class="table table-sm table-striped">
 		<thead class="thead-light">
 			{% if g.isAdmin %}
-			<th><i class="fa fa-trash"></i></th>
+			<th><i class="fa fa-ban" title="Select to invalidate"></i></th>
 			{% endif %}
 			<th>Scandate</th>
 			<th>Barcode</th>
@@ -39,16 +50,19 @@
 		</thead>
 		<tbody>
 			{% for sp in settleplates %}
-			<tr>
+			<tr {% if sp.Invalidated %}class="text-muted"{% endif %}>
 				{% if g.isAdmin %}
 				<td>
 					<div class="checkbox">
-						<input type="checkbox" name="selected" value="{{ sp.ID }}">
+						<input type="checkbox" name="selected" value="{{ sp.ID }}" {% if sp.Invalidated %}disabled{% endif %}>
 					</div>
 				</td>
 				{% endif %}
-				<td><a
-						href="/settleplate/{{ sp.ID }}">{{ sp.ScanDate.strftime("%Y-%m-%d %H:%M") }}</a>
+				<td>
+					<a href="/settleplate/{{ sp.ID }}">{{ sp.ScanDate.strftime("%Y-%m-%d %H:%M") }}</a>
+					{% if sp.Invalidated %}
+					<span class="badge badge-danger ml-1">Invalidated</span>
+					{% endif %}
 				</td>
 				<td>{{ sp.Barcode }}</td>
 				<td>{{ sp.Counts if (sp.Counts != -1) else 'reg' }}</td>
@@ -60,7 +74,16 @@
 		</tbody>
 	</table>
 	{% if g.isAdmin %}
-	<button type="submit" class="btn btn-primary">Delete selected</button>
+	<div class="form-inline mt-2">
+		<input type="text"
+			class="form-control form-control-sm mr-2 {% if reason_error %}is-invalid{% endif %}"
+			name="audit_reason"
+			maxlength="512"
+			size="40"
+			placeholder="Reason for invalidation (required)"
+			value="{{ audit_reason or '' }}">
+		<button type="submit" class="btn btn-danger btn-sm"><i class="fa fa-ban mr-1"></i>Invalidate selected</button>
+	</div>
 	{% endif %}
 </form></div>
 {% endblock %}

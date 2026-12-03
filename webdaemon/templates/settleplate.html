@@ -31,6 +31,15 @@
 {% endblock %}
 {% block page_content %}
 
+{% if is_archived %}
+<div class="alert alert-danger py-2 mx-3" role="alert">
+	<strong><i class="fa fa-ban mr-1"></i>Invalidated / Archived Record:</strong>
+	Moved out of active records by <strong>{{ settleplate.DeletedBy }}</strong>
+	on <span class="text-monospace">{{ settleplate.DeletedAt.strftime('%Y-%m-%d %H:%M:%S') }} UTC</span>
+	(Reason: {{ settleplate.DeleteReason }}). Preserved read-only for GxP audit purposes.
+</div>
+{% endif %}
+
 <form id="SPform" class="form" method="post">
 <div class="row">
 	<div class="col mx-3">
@@ -44,9 +53,25 @@
 			{{ render_field(form.Location) }}
 			{{ render_field(form.Counts) }}
 			{% if not readonly %}
+			<div class="form-group mt-2">
+				<label for="audit_reason" class="small font-weight-bold mb-1">
+					Reason for Change <span class="text-danger">*</span>
+				</label>
+				<input type="text"
+					class="form-control form-control-sm {% if reason_error %}is-invalid{% endif %}"
+					id="audit_reason"
+					name="audit_reason"
+					maxlength="512"
+					placeholder="Enter reason for modifying or invalidating this record..."
+					value="{{ audit_reason or '' }}"
+					required>
+				{% if reason_error %}
+				<div class="invalid-feedback">{{ reason_error }}</div>
+				{% endif %}
+			</div>
 			<div class="row btn-group">
 				<button id="update" type="submit" class="btn btn-secondary" name="send" value="update"  data-toggle="tooltip" data-placement="bottom" title="Save"><i class="fa fa-save"></i></button>
-				<button id="delete" type="submit" class="btn btn-danger" name="send" value="delete"  data-toggle="tooltip" data-placement="bottom" title="Delete"><i class="fa fa-trash"></i></button>
+				<button id="invalidate" type="submit" class="btn btn-danger" name="send" value="invalidate"  data-toggle="tooltip" data-placement="bottom" title="Invalidate record"><i class="fa fa-ban"></i></button>
 			</div>
 			{% endif %}
 			{% if updated %}
@@ -62,7 +87,51 @@
 		<div class="row mb-3">
 			{% include "imageoverlay.html" %}
 		</div>
+		{% if settleplate.ImageHash %}
+		<div class="row">
+			<small class="text-muted text-monospace text-break">SHA-256: {{ settleplate.ImageHash }}</small>
+		</div>
+		{% endif %}
 	</div>
 </div>
 </form>
+
+{% if audit_entries %}
+<div class="card mt-3 mx-3">
+	<div class="card-header py-2 d-flex justify-content-between align-items-center">
+		<strong><i class="fa fa-history mr-2"></i>Audit History ({{ audit_entries|length }})</strong>
+		<small class="text-muted">Timestamps in UTC</small>
+	</div>
+	<div class="card-body p-2">
+		<div class="table-responsive">
+			<table class="table table-sm table-bordered mb-0 small">
+				<thead class="thead-light">
+					<tr>
+						<th>Timestamp (UTC)</th>
+						<th>User</th>
+						<th>Action</th>
+						<th>Field</th>
+						<th>Old Value</th>
+						<th>New Value</th>
+						<th>Reason</th>
+					</tr>
+				</thead>
+				<tbody>
+					{% for entry in audit_entries %}
+					<tr>
+						<td class="text-monospace text-nowrap">{{ entry.Timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+						<td>{{ entry.Username }}</td>
+						<td><span class="badge badge-secondary">{{ entry.Action }}</span></td>
+						<td class="text-monospace">{{ entry.FieldName or '-' }}</td>
+						<td class="text-monospace text-break">{{ entry.OldValue if entry.OldValue is not none else '-' }}</td>
+						<td class="text-monospace text-break">{{ entry.NewValue if entry.NewValue is not none else '-' }}</td>
+						<td>{{ entry.Reason or '-' }}</td>
+					</tr>
+					{% endfor %}
+				</tbody>
+			</table>
+		</div>
+	</div>
+</div>
+{% endif %}
 {% endblock %}
