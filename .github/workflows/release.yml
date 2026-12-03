@@ -1,0 +1,179 @@
+name: Release & Validation Support Pack
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/colonizer-web
+
+jobs:
+  test-and-sbom:
+    name: Run Tests, SBOM & CVE Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: webdaemon/requirements.txt
+
+      - name: Install system libs & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 unixodbc unixodbc-dev
+          python -m pip install --upgrade pip
+          pip install -r webdaemon/requirements.txt
+          pip install pytest pytest-html pip-audit cyclonedx-bom
+
+      - name: Run unit tests
+        run: |
+          mkdir -p validation-pack
+          pytest tests/test_audit.py tests/test_barcodes.py tests/test_hwlayer_client.py tests/test_ntp.py tests/test_sync_to_local_pg.py tests/test_users.py \
+            -v \
+            --junitxml=validation-pack/pytest-junit.xml \
+            --html=validation-pack/pytest-report.html --self-contained-html
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          cyclonedx-py requirements webdaemon/requirements.txt \
+            --of JSON -o validation-pack/sbom-cyclonedx.json
+
+      - name: Run pip-audit CVE scan
+        run: |
+          pip-audit -r webdaemon/requirements.txt --format json --output validation-pack/pip-audit.json || true
+
+      - name: Upload test & SBOM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-artifacts
+          path: validation-pack/
+
+  build-and-push:
+    name: Build & Push Multi-Arch Image (amd64 + arm64)
+    needs: test-and-sbom
+    runs-on: ubuntu-24.04
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push multi-arch Docker image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan published image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          format: json
+          output: trivy-image-report.json
+          severity: CRITICAL,HIGH,MEDIUM
+
+      - name: Save image digest metadata
+        run: |
+          mkdir -p image-artifacts
+          mv trivy-image-report.json image-artifacts/
+          cat > image-artifacts/image-manifest.txt <<EOF
+          Tag: ${{ github.ref_name }}
+          Commit: ${{ github.sha }}
+          Image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+          Digest: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          Platforms: linux/amd64, linux/arm64
+          EOF
+
+      - name: Upload image scan artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-image-artifacts
+          path: image-artifacts/
+
+  publish-validation-pack:
+    name: Bundle Validation Support Pack & Create GitHub Release
+    needs: [test-and-sbom, build-and-push]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download test & image artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Assemble Validation Support Pack ZIP
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PACK_DIR="colonizer-${TAG}-validation-support-pack"
+          mkdir -p "${PACK_DIR}"
+          cp downloaded/release-test-artifacts/* "${PACK_DIR}/"
+          cp downloaded/release-image-artifacts/* "${PACK_DIR}/"
+          cp webdaemon/requirements.txt "${PACK_DIR}/webdaemon-requirements.txt"
+          cp hwlayer/requirements.txt "${PACK_DIR}/hwlayer-requirements.txt"
+          cp docker-compose.yml "${PACK_DIR}/docker-compose.yml"
+          (cd "${PACK_DIR}" && sha256sum * > SHA256SUMS.txt)
+          zip -r "${PACK_DIR}.zip" "${PACK_DIR}"
+
+      - name: Create GitHub Release with Validation Support Pack
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Container Image (Multi-Arch: `linux/amd64` & `linux/arm64`)
+            ```bash
+            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build-and-push.outputs.image_digest }}
+            ```
+
+            ## GAMP 5 Validation Support Pack
+            Attached `colonizer-${{ github.ref_name }}-validation-support-pack.zip` includes:
+            - `pytest-junit.xml` & `pytest-report.html` (automated verification results)
+            - `sbom-cyclonedx.json` (CycloneDX Software Bill of Materials)
+            - `pip-audit.json` & `trivy-image-report.json` (CVE vulnerability scans)
+            - `image-manifest.txt` (exact Git commit SHA & multi-arch image digest)
+            - `SHA256SUMS.txt` (integrity checksums for all bundle files)
+          files: |
+            colonizer-${{ github.ref_name }}-validation-support-pack.zip

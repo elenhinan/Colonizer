@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, GAMP5]
+  pull_request:
+    branches: [master, main, GAMP5]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-audit:
+    name: Unit Tests, SBOM & CVE Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: webdaemon/requirements.txt
+
+      - name: Install system libs & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 unixodbc unixodbc-dev
+          python -m pip install --upgrade pip
+          pip install -r webdaemon/requirements.txt
+          pip install pytest pytest-html pip-audit cyclonedx-bom
+
+      - name: Run unit tests (JUnit XML + HTML report)
+        run: |
+          mkdir -p artifacts
+          pytest tests/test_audit.py tests/test_barcodes.py tests/test_hwlayer_client.py tests/test_ntp.py tests/test_sync_to_local_pg.py tests/test_users.py \
+            -v \
+            --junitxml=artifacts/pytest-junit.xml \
+            --html=artifacts/pytest-report.html --self-contained-html
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          cyclonedx-py requirements webdaemon/requirements.txt \
+            --of JSON -o artifacts/sbom-cyclonedx.json
+
+      - name: Run pip-audit CVE scan
+        run: |
+          pip-audit -r webdaemon/requirements.txt --format json --output artifacts/pip-audit.json || true
+
+      - name: Upload CI verification artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-verification-artifacts
+          path: artifacts/
+          retention-days: 30
+
+  docker-build-check:
+    name: Docker Build Check (amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Colonizer WebDaemon image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

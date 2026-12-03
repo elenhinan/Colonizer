@@ -28,7 +28,9 @@ app.config['TEMPLATES_AUTO_RELOAD'] = True
 # Enable session
 app.logger.info('Setting up local session storage...')
 app.config['SESSION_TYPE'] = 'redis'
-app.config['SESSION_REDIS'] = Redis(host='localhost', port=6379)
+redis_host = os.environ.get('REDIS_HOST', 'localhost')
+redis_port = int(os.environ.get('REDIS_PORT', '6379'))
+app.config['SESSION_REDIS'] = Redis(host=redis_host, port=redis_port)
 app.config['SESSION_COOKIE_SAMESITE'] = "Strict"
 app.config['SESSION_COOKIE_NAME'] = 'Colonizer-App'
 app.config['PERMANENT_SESSION_LIFETIME'] = settings['general']['timeout']
@@ -39,8 +41,12 @@ init_database(app)
 create_database(app)
 
 # initialize camera
-app.logger.info('Connecting to RPI HW server...')
-hwclient.start_socket('localhost')
+hw_cfg = settings._data.get('hwlayer', {})
+hw_host = os.environ.get('HWLAYER_HOST') or hw_cfg.get('host', '127.0.0.1')
+hw_port = int(os.environ.get('HWLAYER_PORT') or hw_cfg.get('port', 3117))
+hw_token = os.environ.get('HWLAYER_TOKEN', hw_cfg.get('token', ''))
+app.logger.info(f'Connecting to RPI HW server ({hw_host}:{hw_port})...')
+hwclient.start_socket(adr=hw_host, port=hw_port, token=hw_token)
 
 app.logger.info('Setting up routes...')
 

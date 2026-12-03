@@ -71,14 +71,6 @@ install_static_assets() {
   unzip -q "$tmp_dir/fontawesome.zip" -d "$tmp_dir"
   mv "$tmp_dir/fontawesome-free-5.15.4-web" "$fontawesome_dir"
 
-  # install jsoneditor js
-  local jsoneditor_dir="$target_dir/webdaemon/static/jsoneditor"
-  mkdir -p "$jsoneditor_dir/img"
-  wget -nv -O "$jsoneditor_dir/jsoneditor.min.js" https://cdnjs.cloudflare.com/ajax/libs/jsoneditor/10.1.0/jsoneditor.min.js
-  wget -nv -O "$jsoneditor_dir/jsoneditor.min.css" https://cdnjs.cloudflare.com/ajax/libs/jsoneditor/10.1.0/jsoneditor.min.css
-  wget -nv -O "$jsoneditor_dir/jsoneditor.map" https://cdnjs.cloudflare.com/ajax/libs/jsoneditor/10.1.0/jsoneditor.map
-  wget -nv -O "$jsoneditor_dir/img/jsoneditor-icons.svg" https://cdnjs.cloudflare.com/ajax/libs/jsoneditor/10.1.0/img/jsoneditor-icons.svg
-
   # install joystix monospace font
   local fonts_dir="$target_dir/webdaemon/static/fonts"
   mkdir -p "$fonts_dir" "$tmp_dir/joystix"

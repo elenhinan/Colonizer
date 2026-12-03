@@ -1,6 +1,9 @@
+import hmac
+import os
 import sys
 import zmq
 import time
+from settings import settings
 from hwlayer.hwlog import logging
 from hwlayer.illumination import illumination
 
@@ -10,18 +13,26 @@ log.info("Starting server")
 # declare variables
 camera = None
 socket = None
+auth_token = ''
 
 def start_socket():
-   global socket
-   port = 3117
+   global socket, auth_token
+   hw_cfg = settings._data.get('hwlayer', {}) if isinstance(settings._data, dict) else {}
+   endpoint = os.environ.get('HWLAYER_ENDPOINT', '').strip()
+   if not endpoint:
+      bind_host = (os.environ.get('HWLAYER_BIND') or hw_cfg.get('bind') or '0.0.0.0').strip()
+      port = int(os.environ.get('HWLAYER_PORT') or hw_cfg.get('port') or 3117)
+      endpoint = f"tcp://{bind_host}:{port}"
+   auth_token = os.environ.get('HWLAYER_TOKEN', hw_cfg.get('token', '')) or ''
+
    context = zmq.Context()
-   log.info('Creating ZeroMQ socket')
+   log.info(f'Creating ZeroMQ socket on {endpoint}')
    try:
       socket = context.socket(zmq.REP)
-      socket.bind("ipc:///tmp/settleplate_hw")
-      #socket.bind(f"tcp://*:{port}")
+      socket.bind(endpoint)
    except Exception as e:
-      log.error('Could not create ZeroMQ socket')
+      log.error(f'Could not create ZeroMQ socket on {endpoint}: {e}')
+      raise
 
 from hwlayer.picamera import PiHQCamera2
 def start_camera():
@@ -42,6 +53,11 @@ def main():
    while True:
       if socket.poll(timeout):
          request = socket.recv_json()
+         req_token = request.pop('TOKEN', '')
+         if auth_token and not hmac.compare_digest(str(req_token), str(auth_token)):
+            log.warning('Rejected unauthorized ZeroMQ request')
+            socket.send_json({'msg': 'error', 'error': 'Unauthorized'})
+            continue
          request.setdefault('cam_resolution', None)
          cmd = request.pop('CMD')
 
