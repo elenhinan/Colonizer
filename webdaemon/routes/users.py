@@ -17,7 +17,7 @@ def login_check():
 	if request.path.startswith(('/status')):
 		return
 
-	if g.username is None and request.endpoint not in ['users.login', 'users.logout']:
+	if g.username is None and request.endpoint not in ['users.login', 'users.logout', 'static']:
 		session['login_redirect'] = request.url
 		return redirect(url_for('users.login'))
 	

@@ -1,4 +1,4 @@
-from threading import Timer
+from threading import Timer, Thread
 from webdaemon.database import db
 from sqlalchemy import text
 from settings import settings
@@ -17,19 +17,21 @@ class ServiceMonitor(Timer):
 			'storage': False
 		}
 		self._lastaccess = datetime.now()
+		self._lastupdate = datetime.now()
 		super().__init__(self.interval, self.check_services)
 		self.daemon = True
 
 	@property
 	def status(self):
 		self._lastaccess = datetime.now()
+		self._lastupdate = datetime.now()
 		if ((self._lastaccess - self._lastupdate) > timedelta(seconds=self.interval)):
 			self.check_services()
 		return self._status.copy()
 
 	def init(self, app):
 		self._app = app
-		self.check_services()
+		Thread(target=self.check_services, daemon=True).start()
 		self.start()
 
 	def run(self):

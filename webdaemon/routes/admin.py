@@ -1,9 +1,305 @@
 import os
-from flask import Blueprint, render_template, g, abort, request, jsonify
+import re
+from threading import Thread
+from flask import Blueprint, current_app, render_template, g, abort, request, jsonify
 from settings import settings
 from webdaemon.barcodeparser import Decoder, EDITABLE_CATEGORIES
+from webdaemon.database import test_db_connection, reconnect_database
+from webdaemon.status import servicemonitor
 
 blueprint = Blueprint("admin", __name__, url_prefix="/admin")
+
+ENV_PLACEHOLDER_RE = re.compile(r'^\$\{[^}]+\}$')
+
+GENERAL_GROUPS = [
+	{
+		'id': 'auth',
+		'title': 'Authentication & Sessions',
+		'icon': 'fa-user-lock',
+		'fields': [
+			{
+				'key': 'adminpwd',
+				'label': 'Admin Password',
+				'type': 'password',
+				'default': 'admin',
+				'description': 'Password required to sign in as the admin user.',
+			},
+			{
+				'key': 'user_min',
+				'label': 'Minimum Username Length',
+				'type': 'int',
+				'min': 1,
+				'default': 4,
+				'description': 'Minimum number of characters allowed for non-admin operator usernames.',
+			},
+			{
+				'key': 'user_max',
+				'label': 'Maximum Username Length',
+				'type': 'int',
+				'min': 1,
+				'default': 8,
+				'description': 'Maximum number of characters allowed for non-admin operator usernames.',
+			},
+			{
+				'key': 'timeout',
+				'label': 'Session Timeout (seconds)',
+				'type': 'int',
+				'min': 10,
+				'default': 3600,
+				'description': 'Inactivity timeout in seconds before users are automatically logged out.',
+			},
+			{
+				'key': 'grace_period',
+				'label': 'Edit Grace Period (seconds)',
+				'type': 'int',
+				'min': 0,
+				'default': 3600,
+				'description': 'Time window in seconds during which the registering user can still edit a plate.',
+			},
+		],
+	},
+	{
+		'id': 'storage',
+		'title': 'Storage & Filesystem',
+		'icon': 'fa-hdd',
+		'fields': [
+			{
+				'key': 'mountpoint',
+				'label': 'Storage Mountpoint',
+				'type': 'text',
+				'default': '/mnt/data',
+				'description': 'Mountpoint checked by the service monitor for the navbar storage status indicator.',
+			},
+			{
+				'key': 'savepath',
+				'label': 'Image Save Path',
+				'type': 'text',
+				'default': '/mnt/data/Data/Colonizer/',
+				'description': 'Directory where captured photos are written on disk.',
+			},
+		],
+	},
+	{
+		'id': 'workflow',
+		'title': 'Scanning & Positive Control',
+		'icon': 'fa-vial',
+		'fields': [
+			{
+				'key': 'autocount',
+				'label': 'Auto-count Colonies',
+				'type': 'bool',
+				'default': True,
+				'description': 'Automatically run AI colony detection (HIVE) when a settleplate is scanned.',
+			},
+			{
+				'key': 'sameuser',
+				'label': 'Warn on Same User',
+				'type': 'bool',
+				'default': True,
+				'description': 'Show a warning when the same user who registered a plate attempts to scan/count it.',
+			},
+			{
+				'key': 'positive_test_required',
+				'label': 'Require Positive Control Test',
+				'type': 'bool',
+				'default': True,
+				'description': 'Check that a positive control plate (counts > 0) exists for the lot before registering.',
+			},
+			{
+				'key': 'positive_test_prefix',
+				'label': 'Positive Test Batch Prefix',
+				'type': 'text',
+				'default': '',
+				'description': 'Prefix prepended to the plate lot number when searching for a positive control batch.',
+			},
+			{
+				'key': 'positive_test_location',
+				'label': 'Positive Test Location',
+				'type': 'text',
+				'default': 'PositiveTest',
+				'description': 'Location name used/suggested when registering a positive control test plate.',
+			},
+		],
+	},
+	{
+		'id': 'server',
+		'title': 'Server Mode',
+		'icon': 'fa-server',
+		'fields': [
+			{
+				'key': 'testserver',
+				'label': 'Test Server Mode',
+				'type': 'bool',
+				'default': False,
+				'description': 'Displays the [TEST SERVER] banner and test theme styling in the web interface.',
+			},
+		],
+	},
+]
+
+GENERAL_FIELD_MAP = {
+	field['key']: field
+	for group in GENERAL_GROUPS
+	for field in group['fields']
+}
+
+DB_FIELDS = [
+	{
+		'key': 'driver',
+		'label': 'ODBC Driver',
+		'type': 'text',
+		'required': True,
+		'placeholder': 'e.g. ODBC Driver 18 for SQL Server or FreeTDS',
+		'description': 'ODBC driver name installed on the host and passed to pyodbc.',
+	},
+	{
+		'key': 'host',
+		'label': 'Host',
+		'type': 'text',
+		'required': True,
+		'placeholder': 'e.g. sql.example.com or 10.0.0.5',
+		'description': 'Hostname or IP address of the SQL server (supports ${ENV_VAR} placeholders).',
+	},
+	{
+		'key': 'port',
+		'label': 'Port',
+		'type': 'port',
+		'required': True,
+		'placeholder': '1433',
+		'description': 'TCP port of the SQL server (typically 1433 for MSSQL).',
+	},
+	{
+		'key': 'dbname',
+		'label': 'Database Name',
+		'type': 'text',
+		'required': True,
+		'placeholder': 'e.g. settleplate',
+		'description': 'Target database name on the SQL server.',
+	},
+	{
+		'key': 'user',
+		'label': 'Username',
+		'type': 'text',
+		'required': True,
+		'placeholder': 'Database login username',
+		'description': 'SQL account username used to authenticate.',
+	},
+	{
+		'key': 'password',
+		'label': 'Password',
+		'type': 'password',
+		'required': False,
+		'placeholder': 'Database login password',
+		'description': 'SQL account password used to authenticate.',
+	},
+	{
+		'key': 'table',
+		'label': 'Table Name',
+		'type': 'text',
+		'required': True,
+		'placeholder': 'SETTLEPLATE',
+		'description': 'Database table storing settleplate records (checked during connection test).',
+	},
+	{
+		'key': 'arg',
+		'label': 'Extra Arguments',
+		'type': 'text',
+		'required': False,
+		'placeholder': 'Optional connection parameters',
+		'description': 'Optional extra driver arguments stored in the configuration.',
+	},
+]
+
+DB_FIELD_MAP = {field['key']: field for field in DB_FIELDS}
+
+
+def _validate_general_payload(incoming: dict):
+	cleaned = {}
+	field_errors = {}
+
+	for key, spec in GENERAL_FIELD_MAP.items():
+		val = incoming.get(key)
+		ftype = spec['type']
+
+		if ftype == 'bool':
+			if isinstance(val, bool):
+				cleaned[key] = val
+			elif isinstance(val, str) and val.lower() in ('true', 'false'):
+				cleaned[key] = val.lower() == 'true'
+			else:
+				field_errors[key] = 'Must be true or false.'
+		elif ftype == 'int':
+			if isinstance(val, bool) or val is None or str(val).strip() == '':
+				field_errors[key] = 'Must be a valid integer.'
+				continue
+			try:
+				num = int(str(val).strip())
+			except ValueError:
+				field_errors[key] = 'Must be a valid integer.'
+				continue
+			min_val = spec.get('min')
+			if min_val is not None and num < min_val:
+				field_errors[key] = f'Must be at least {min_val}.'
+				continue
+			cleaned[key] = num
+		else:
+			if val is None:
+				val = ''
+			if not isinstance(val, str):
+				field_errors[key] = 'Must be a text value.'
+				continue
+			if key in ('adminpwd', 'mountpoint', 'savepath') and val.strip() == '':
+				field_errors[key] = 'This field is required.'
+				continue
+			cleaned[key] = val
+
+	if 'user_min' in cleaned and 'user_max' in cleaned:
+		if cleaned['user_max'] < cleaned['user_min']:
+			field_errors['user_max'] = 'Must be greater than or equal to Minimum Username Length.'
+
+	if cleaned.get('positive_test_required') and not cleaned.get('positive_test_location', '').strip():
+		field_errors['positive_test_location'] = 'Required when Positive Control Test is enabled.'
+
+	return cleaned, field_errors
+
+
+def _validate_db_payload(incoming: dict):
+	cleaned = {}
+	field_errors = {}
+
+	for key, spec in DB_FIELD_MAP.items():
+		val = incoming.get(key)
+		ftype = spec['type']
+		required = spec.get('required', False)
+
+		if ftype == 'port':
+			if isinstance(val, bool) or val is None or str(val).strip() == '':
+				if required:
+					field_errors[key] = 'Port is required.'
+				continue
+			sval = str(val).strip()
+			if ENV_PLACEHOLDER_RE.match(sval):
+				cleaned[key] = sval
+			else:
+				try:
+					port_num = int(sval)
+					if not (1 <= port_num <= 65535):
+						field_errors[key] = 'Port must be between 1 and 65535.'
+					else:
+						cleaned[key] = port_num
+				except ValueError:
+					field_errors[key] = 'Port must be an integer (1-65535) or ${ENV_VAR}.'
+		else:
+			if val is None:
+				val = ''
+			if not isinstance(val, str):
+				val = str(val)
+			if required and val.strip() == '':
+				field_errors[key] = f"{spec['label']} is required."
+				continue
+			cleaned[key] = val if key == 'password' else val.strip()
+
+	return cleaned, field_errors
 
 
 @blueprint.route('/settings', methods=['GET'])
@@ -11,7 +307,123 @@ def admin_settings():
 	if not g.isAdmin:
 		abort(404)
 
-	return render_template('settings.html', settings=settings.data)#, form=form)
+	current_general = settings['general']
+	general_config = {}
+	for key, spec in GENERAL_FIELD_MAP.items():
+		general_config[key] = current_general.get(key, spec['default'])
+
+	return render_template(
+		'settings.html',
+		general_config=general_config,
+		general_groups=GENERAL_GROUPS,
+	)
+
+
+@blueprint.route('/settings/save', methods=['POST'])
+def admin_settings_save():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('general')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected general object.'}), 400
+
+	cleaned, field_errors = _validate_general_payload(incoming)
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before saving.',
+			'field_errors': field_errors,
+		}), 400
+
+	updated_general = dict(settings['general'])
+	updated_general.update(cleaned)
+	settings['general'] = updated_general
+	backup_path = settings.save()
+	current_app.config['PERMANENT_SESSION_LIFETIME'] = updated_general['timeout']
+
+	return jsonify({
+		'ok': True,
+		'general': {key: updated_general[key] for key in GENERAL_FIELD_MAP},
+		'saved_file': os.path.basename(settings._filepath),
+		'backup_file': os.path.basename(backup_path),
+	})
+
+
+@blueprint.route('/database', methods=['GET'])
+def admin_database():
+	if not g.isAdmin:
+		abort(404)
+
+	current_db = settings['db']
+	db_config = {key: current_db.get(key, '') for key in DB_FIELD_MAP}
+	return render_template(
+		'database.html',
+		db_config=db_config,
+		db_fields=DB_FIELDS,
+	)
+
+
+@blueprint.route('/database/test', methods=['POST'])
+def admin_database_test():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('db')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected db object.'}), 400
+
+	cleaned, field_errors = _validate_db_payload(incoming)
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before testing.',
+			'field_errors': field_errors,
+		}), 400
+
+	result = test_db_connection(cleaned, timeout=5)
+	return jsonify(result)
+
+
+@blueprint.route('/database/save', methods=['POST'])
+def admin_database_save():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('db')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected db object.'}), 400
+
+	cleaned, field_errors = _validate_db_payload(incoming)
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before saving.',
+			'field_errors': field_errors,
+		}), 400
+
+	updated_db = dict(settings['db'])
+	for key, val in cleaned.items():
+		if key == 'arg' and val == '' and 'arg' not in updated_db:
+			continue
+		updated_db[key] = val
+	settings['db'] = updated_db
+	backup_path = settings.save()
+
+	app_obj = current_app._get_current_object()
+	reconnect_database(app_obj)
+	if servicemonitor._app is not None:
+		Thread(target=servicemonitor.check_services, daemon=True).start()
+
+	return jsonify({
+		'ok': True,
+		'db': {key: updated_db.get(key, '') for key in DB_FIELD_MAP},
+		'saved_file': os.path.basename(settings._filepath),
+		'backup_file': os.path.basename(backup_path),
+	})
 
 
 @blueprint.route('/barcodes', methods=['GET'])
