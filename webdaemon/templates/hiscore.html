@@ -10,6 +10,15 @@
 	animation: hiscore-wave-x 2.4s ease-in-out infinite;
 	will-change: transform;
 }
+.hiscore canvas#starfield {
+	position: absolute;
+	width: 100%;
+	height: 100%;
+	top: 0;
+	left: 0;
+	background-color: black;
+	pointer-events: none;
+}
 @media (prefers-reduced-motion: reduce) {
 	.hiscore p { animation: none; }
 }
@@ -18,7 +27,7 @@
 	<source src="/static/2021-08-17_-_8_Bit_Nostalgia_-_www.FesliyanStudios.com.mp3" type="audio/mpeg">
 </audio>
 <div class="hiscore">
-<svg viewBox="0 0 1 1" preserveAspectRatio="xMidYMid slice" id="starfield" xmlns="http://www.w3.org/2000/svg"></svg>
+<canvas id="starfield"></canvas>
 <div class="hiscore-header">
 
  ██░ ██  ██▓  ▄████  ██░ ██   ██████  ▄████▄   ▒█████   ██▀███  ▓█████ 
@@ -44,20 +53,22 @@
 var n=50;
 var fps=30;
 var stars=new Array(n);
-var starEls=new Array(n);
 var size=0.003;
 var speed=1.05;
+var canvas=document.getElementById("starfield");
+var ctx=canvas.getContext("2d");
+var lastFrame=0;
+
+function resize_starfield() {
+   canvas.width = canvas.clientWidth || 1;
+   canvas.height = canvas.clientHeight || 1;
+}
 
 function init_stars() {
-   let svg = document.getElementById("starfield");
+   resize_starfield();
    for (let i=0; i<n; i++) {
       stars[i] = new Array(3);
       gen_star(i,1);
-      let rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-      rect.setAttribute('width', size);
-      rect.setAttribute('height', size);
-      svg.appendChild(rect);
-      starEls[i] = rect;
    }
 }
 
@@ -67,15 +78,24 @@ function gen_star(i,f) {
    stars[i][2] = Math.random()/2 + 1.0; // size
 }
 
-function update_stars() {
-   for(let i=0; i<n; i++) {
+function update_stars(ts) {
+   requestAnimationFrame(update_stars);
+   if (ts - lastFrame < 1000 / fps) return;
+   lastFrame = ts;
+
+   var w = canvas.width;
+   var h = canvas.height;
+   var s = Math.max(w, h) * size;
+   ctx.clearRect(0, 0, w, h);
+   ctx.fillStyle = "lightslategrey";
+
+   for (let i=0; i<n; i++) {
       if (Math.abs(stars[i][0]) > 1 || Math.abs(stars[i][1]) > 1) {
          gen_star(i,0.1);
       }
       var x = stars[i][0] * speed;
       var y = stars[i][1] * speed;
-      starEls[i].setAttribute('x', (x+0.5).toFixed(4));
-      starEls[i].setAttribute('y', (y+0.5).toFixed(4));
+      ctx.fillRect((x + 0.5) * w, (y + 0.5) * h, s, s);
       stars[i][0] = x;
       stars[i][1] = y;
    }
@@ -85,8 +105,9 @@ document.querySelectorAll('.hiscore p').forEach((p, row) => {
    p.style.animationDelay = `${-((row * 0.2) % 2.4).toFixed(2)}s`;
 });
 
+window.addEventListener('resize', resize_starfield);
 init_stars();
-setInterval(update_stars, 1000 / fps);
+requestAnimationFrame(update_stars);
 
 </script>
 {% endblock %}
