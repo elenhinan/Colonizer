@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import event
 from sqlalchemy.orm import deferred
 from flask_wtf import FlaskForm
@@ -27,7 +27,10 @@ class Settleplate(db.Model):
 
 	def __init__(self, **kwargs):
 			super(Settleplate, self,).__init__(**kwargs)
-			self.ScanDate = datetime.now()
+			now = datetime.now()
+			if now.microsecond >= 500_000:
+				now = now + timedelta(seconds=1)
+			self.ScanDate = now.replace(microsecond=0)
 			self.Exported = False
 			self.Version = f"WebApp {__version__}"
 

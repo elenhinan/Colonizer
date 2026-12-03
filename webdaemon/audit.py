@@ -79,7 +79,9 @@ def _serialize_value(value, field_name=None):
 			value = value.decode('utf-8')
 		except UnicodeDecodeError:
 			return f'<binary {len(value)} bytes>'
-	if isinstance(value, (datetime, date)):
+	if isinstance(value, datetime):
+		return value.replace(microsecond=0).isoformat()
+	if isinstance(value, date):
 		return value.isoformat()
 	if isinstance(value, (dict, list)):
 		return json.dumps(value, sort_keys=True)

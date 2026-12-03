@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from flask import Blueprint, current_app, render_template, request, jsonify, session, g
 from webdaemon.model import Settleplate, SettleplateForm
 from webdaemon.database import db
@@ -24,7 +24,10 @@ def scan():
 		if len(plateinfo):
 			sp = Settleplate()
 			sp.Username = g.username
-			sp.ScanDate = datetime.fromisoformat(session['image_timestamp'])
+			scan_dt = datetime.fromisoformat(session['image_timestamp'])
+			if scan_dt.microsecond >= 500_000:
+				scan_dt = scan_dt + timedelta(seconds=1)
+			sp.ScanDate = scan_dt.replace(microsecond=0)
 			sp.Barcode = data['barcode']
 			sp.Lot_no = plateinfo.Lot_no
 			sp.Expires = plateinfo.Expires

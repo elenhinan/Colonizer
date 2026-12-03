@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 #from webdaemon import app
 from flask import Blueprint, current_app, render_template, request, session, jsonify, redirect, make_response, g
 import hwlayer.client
@@ -38,7 +38,10 @@ def live():
 
 		#session['image'] = image
 		session['image_jpeg'] = to_jpg(image)
-		session['image_timestamp'] = datetime.now().isoformat()
+		now = datetime.now()
+		if now.microsecond >= 500_000:
+			now = now + timedelta(seconds=1)
+		session['image_timestamp'] = now.replace(microsecond=0).isoformat()
 	else:
 		#session['image'] = None
 		session['image_jpeg'] = None

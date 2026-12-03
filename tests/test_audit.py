@@ -183,6 +183,10 @@ class AuditTrailTestCase(unittest.TestCase):
 				Image=raw_img,
 				ImageHash=img_hash,
 			)
+			# New Settleplate should have whole-second ScanDate (no microseconds)
+			self.assertEqual(sp.ScanDate.microsecond, 0)
+			# Simulate legacy DB row with fractional seconds to verify audit diff ignores microseconds
+			sp.ScanDate = datetime(2026, 12, 3, 12, 0, 0, 654321)
 			db.session.add(sp)
 			db.session.commit()
 			sp_id = sp.ID
@@ -205,11 +209,11 @@ class AuditTrailTestCase(unittest.TestCase):
 			self.assertEqual(Settleplate.query.get(sp_id).Counts, 5)
 			self.assertEqual(AuditLog.query.count(), 0)
 
-		# Update WITH reason succeeds and logs changed fields
+		# Update WITH reason succeeds and logs changed fields (ignoring ScanDate microseconds)
 		resp = self.client.post(f'/settleplate/{sp_id}', data={
 			'send': 'update',
 			'Username': 'oper1',
-			'ScanDate': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+			'ScanDate': '2026-12-03 12:00:00',
 			'Barcode': '1234567890',
 			'Batch': 'ABC1234567',
 			'Location': 'RoomB',
@@ -224,6 +228,7 @@ class AuditTrailTestCase(unittest.TestCase):
 			self.assertEqual(Settleplate.query.get(sp_id).Counts, 7)
 			logs = AuditLog.query.filter_by(Action='UPDATE', EntityID=str(sp_id)).all()
 			fields = {l.FieldName: (l.OldValue, l.NewValue, l.Reason) for l in logs}
+			self.assertNotIn('ScanDate', fields)
 			self.assertEqual(fields['Counts'], ('5', '7', 'Manual recount after review'))
 			self.assertEqual(fields['Location'], ('RoomA', 'RoomB', 'Manual recount after review'))
 

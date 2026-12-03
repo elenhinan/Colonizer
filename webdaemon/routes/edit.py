@@ -89,6 +89,7 @@ def edit_settleplate(settleplate_id):
 		.order_by(AuditLog.Timestamp.desc(), AuditLog.ID.desc())
 		.all()
 	)
+	has_audit_changes = any(e.Action not in ('CREATE', 'SCAN') for e in audit_entries)
 
 	return render_template(
 		'settleplate.html',
@@ -100,5 +101,6 @@ def edit_settleplate(settleplate_id):
 		reason_error=reason_error,
 		audit_reason=audit_reason,
 		audit_entries=audit_entries,
+		has_audit_changes=has_audit_changes,
 		hive_settings=settings['hive'],
 	)
