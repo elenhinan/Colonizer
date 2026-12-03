@@ -166,12 +166,24 @@ GENERAL_FIELD_MAP = {
 
 DB_FIELDS = [
 	{
+		'key': 'db_type',
+		'label': 'Database Type',
+		'type': 'select',
+		'options': [
+			('mssql', 'Microsoft SQL Server (mssql)'),
+			('postgresql', 'PostgreSQL (postgresql)'),
+		],
+		'required': False,
+		'placeholder': 'mssql',
+		'description': 'Database backend engine: mssql (pyodbc) or postgresql (psycopg2).',
+	},
+	{
 		'key': 'driver',
 		'label': 'ODBC Driver',
 		'type': 'text',
-		'required': True,
-		'placeholder': 'e.g. ODBC Driver 18 for SQL Server or FreeTDS',
-		'description': 'ODBC driver name installed on the host and passed to pyodbc.',
+		'required': False,
+		'placeholder': 'e.g. ODBC Driver 18 for SQL Server or psycopg2',
+		'description': 'ODBC driver name for MSSQL (required for mssql; optional/psycopg2 for postgresql).',
 	},
 	{
 		'key': 'host',
@@ -281,6 +293,9 @@ def _validate_general_payload(incoming: dict):
 	if cleaned.get('positive_test_required') and not cleaned.get('positive_test_location', '').strip():
 		field_errors['positive_test_location'] = 'Required when Positive Control Test is enabled.'
 
+	if cleaned.get('db_type', '').lower() not in ('postgresql', 'postgres') and not cleaned.get('driver', '').strip():
+		field_errors['driver'] = 'ODBC Driver is required for MSSQL.'
+
 	return cleaned, field_errors
 
 
@@ -319,6 +334,9 @@ def _validate_db_payload(incoming: dict):
 				field_errors[key] = f"{spec['label']} is required."
 				continue
 			cleaned[key] = val if key == 'password' else val.strip()
+
+	if cleaned.get('db_type', '').lower() not in ('postgresql', 'postgres') and not cleaned.get('driver', '').strip():
+		field_errors['driver'] = 'ODBC Driver is required for MSSQL.'
 
 	return cleaned, field_errors
 
@@ -387,6 +405,8 @@ def admin_database():
 
 	current_db = settings['db']
 	db_config = {key: current_db.get(key, '') for key in DB_FIELD_MAP}
+	if not db_config.get('db_type'):
+		db_config['db_type'] = 'postgresql' if str(db_config.get('driver', '')).lower() == 'psycopg2' else 'mssql'
 	return render_template(
 		'database.html',
 		db_config=db_config,

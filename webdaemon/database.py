@@ -6,8 +6,20 @@ from settings import settings
 
 db = SQLAlchemy()
 
+def is_postgres(sql_info: dict) -> bool:
+	db_type = str(sql_info.get('db_type') or '').strip().lower()
+	driver = str(sql_info.get('driver') or '').strip().lower()
+	return db_type in ('postgresql', 'postgres') or driver == 'psycopg2'
+
 def build_db_uri(sql_info: dict) -> str:
+	if is_postgres(sql_info):
+		return 'postgresql+psycopg2://{user}:{password}@{host}:{port}/{dbname}'.format(**sql_info)
 	return 'mssql+pyodbc://{user}:{password}@{host}:{port}/{dbname}?driver={driver}'.format(**sql_info)
+
+def build_connect_args(sql_info: dict, timeout: int = 5) -> dict:
+	if is_postgres(sql_info):
+		return {'connect_timeout': timeout}
+	return {'timeout': timeout}
 
 def test_db_connection(sql_info: dict, timeout: int = 5) -> dict:
 	resolved = settings._substitute_db_env_vars(sql_info)
@@ -15,12 +27,13 @@ def test_db_connection(sql_info: dict, timeout: int = 5) -> dict:
 	engine = None
 	try:
 		uri = build_db_uri(resolved)
-		engine = create_engine(uri, connect_args={'timeout': timeout})
+		engine = create_engine(uri, connect_args=build_connect_args(resolved, timeout=timeout))
 		with engine.connect() as conn:
 			conn.execute(text('SELECT 1'))
 			server_version = None
 			try:
-				ver_row = conn.execute(text('SELECT @@VERSION')).scalar()
+				ver_sql = 'SELECT version()' if is_postgres(resolved) else 'SELECT @@VERSION'
+				ver_row = conn.execute(text(ver_sql)).scalar()
 				if ver_row:
 					server_version = str(ver_row).splitlines()[0].strip()
 			except Exception:
@@ -61,7 +74,7 @@ def init_database(app):
 	#   app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///{filepath}'.format(**sql_info)
 	app.config['SQLALCHEMY_DATABASE_URI'] = build_db_uri(sql_info)
 	app.config.setdefault('SQLALCHEMY_ENGINE_OPTIONS', {})
-	app.config['SQLALCHEMY_ENGINE_OPTIONS'].setdefault('connect_args', {})['timeout'] = 5
+	app.config['SQLALCHEMY_ENGINE_OPTIONS']['connect_args'] = build_connect_args(sql_info, timeout=5)
 	try:
 		db.init_app(app)
 	except:
@@ -74,7 +87,7 @@ def reconnect_database(app):
 	new_uri = build_db_uri(sql_info)
 	app.config['SQLALCHEMY_DATABASE_URI'] = new_uri
 	app.config.setdefault('SQLALCHEMY_ENGINE_OPTIONS', {})
-	app.config['SQLALCHEMY_ENGINE_OPTIONS'].setdefault('connect_args', {})['timeout'] = 5
+	app.config['SQLALCHEMY_ENGINE_OPTIONS']['connect_args'] = build_connect_args(sql_info, timeout=5)
 
 	with app.app_context():
 		db.session.remove()

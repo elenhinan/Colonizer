@@ -64,7 +64,17 @@
 							{% if field.required %}<span class="text-danger">*</span>{% endif %}
 							<i class="fa fa-info-circle text-muted ml-1" aria-hidden="true"></i>
 						</label>
-						{% if field.type == 'password' %}
+						{% if field.type == 'select' %}
+						<select class="form-control form-control-sm db-input"
+							id="{{ field_id }}"
+							data-key="{{ field.key }}"
+							data-type="text">
+							{% for opt_val, opt_label in field.options %}
+							<option value="{{ opt_val }}" {% if db_config[field.key] == opt_val %}selected{% endif %}>{{ opt_label }}</option>
+							{% endfor %}
+						</select>
+						<div class="invalid-feedback field-error-text" id="error-{{ field.key }}"></div>
+						{% elif field.type == 'password' %}
 						<div class="input-group input-group-sm">
 							<input type="password"
 								class="form-control text-monospace db-input"
