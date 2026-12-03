@@ -13,6 +13,12 @@ from webdaemon.database import db, test_db_connection, reconnect_database
 from webdaemon.model import AuditLog, User, USER_ROLES
 from webdaemon.status import servicemonitor
 from webdaemon.audit import safe_record_config_change, record_event, record_field_changes
+from webdaemon.ntptools import (
+	apply_ntp_to_host,
+	get_host_ntp_status,
+	test_ntp_server,
+	validate_ntp_settings,
+)
 from webdaemon.auth import (
 	get_password_policy,
 	hash_password,
@@ -640,7 +646,7 @@ AUDIT_ACTIONS = [
 	'CONFIG_CHANGE', 'LOGIN', 'LOGIN_FAILED', 'LOGOUT',
 	'USER_CREATE', 'USER_UPDATE', 'PASSWORD_CHANGE', 'PASSWORD_RESET', 'USER_UNLOCK',
 ]
-AUDIT_ENTITY_TYPES = ['Settleplate', 'ImageCapture', 'User', 'Config:general', 'Config:db', 'Config:regex', 'Config:camera', 'Auth']
+AUDIT_ENTITY_TYPES = ['Settleplate', 'ImageCapture', 'User', 'Config:general', 'Config:db', 'Config:ntp', 'Config:regex', 'Config:camera', 'Auth']
 
 
 def _build_audit_query(args):
@@ -939,3 +945,109 @@ def admin_users_unlock(user_id):
 	db.session.commit()
 
 	return jsonify({'ok': True, 'user': _serialize_user_row(user)})
+
+
+NTP_FIELDS = [
+	{
+		'key': 'host',
+		'label': 'NTP Server Host',
+		'type': 'text',
+		'required': True,
+		'placeholder': 'e.g. pool.ntp.org or 10.0.0.10',
+		'description': 'Hostname or IP address of the NTP time server used to keep host timestamps synchronized.',
+	},
+	{
+		'key': 'port',
+		'label': 'NTP Port (UDP)',
+		'type': 'int',
+		'required': True,
+		'placeholder': '123',
+		'description': 'UDP port of the NTP server (standard is 123; custom ports are supported via chrony).',
+	},
+]
+
+
+@blueprint.route('/ntp', methods=['GET'])
+def admin_ntp():
+	if not g.isAdmin:
+		abort(404)
+
+	current_ntp = settings._data.get('ntp', {})
+	ntp_config = {
+		'host': current_ntp.get('host', 'pool.ntp.org'),
+		'port': current_ntp.get('port', 123),
+	}
+	host_status = get_host_ntp_status()
+	return render_template(
+		'ntp.html',
+		ntp_config=ntp_config,
+		ntp_fields=NTP_FIELDS,
+		host_status=host_status,
+	)
+
+
+@blueprint.route('/ntp/test', methods=['POST'])
+def admin_ntp_test():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('ntp')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected ntp object.'}), 400
+
+	cleaned, field_errors = validate_ntp_settings(incoming.get('host'), incoming.get('port'))
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before testing.',
+			'field_errors': field_errors,
+		}), 400
+
+	result = test_ntp_server(cleaned['host'], cleaned['port'], timeout=3.0)
+	return jsonify(result)
+
+
+@blueprint.route('/ntp/save', methods=['POST'])
+def admin_ntp_save():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('ntp')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected ntp object.'}), 400
+
+	cleaned, field_errors = validate_ntp_settings(incoming.get('host'), incoming.get('port'))
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before saving.',
+			'field_errors': field_errors,
+		}), 400
+
+	old_ntp = dict(settings._data.get('ntp', {}))
+	updated_ntp = dict(old_ntp)
+	updated_ntp.update(cleaned)
+	settings['ntp'] = updated_ntp
+	backup_path = settings.save()
+
+	safe_record_config_change(
+		'ntp',
+		old_ntp,
+		updated_ntp,
+		entity_id=os.path.basename(settings._filepath),
+		reason=payload.get('reason'),
+	)
+
+	host_apply = apply_ntp_to_host(updated_ntp['host'], updated_ntp['port'])
+	if servicemonitor._app is not None:
+		Thread(target=servicemonitor.check_services, daemon=True).start()
+
+	return jsonify({
+		'ok': True,
+		'ntp': {'host': updated_ntp['host'], 'port': updated_ntp['port']},
+		'saved_file': os.path.basename(settings._filepath),
+		'backup_file': os.path.basename(backup_path),
+		'host_apply': host_apply,
+	})

@@ -1,0 +1,2 @@
+# Allow unprivileged colonizer service to update host chrony NTP server only
+colonizer ALL=(root) NOPASSWD: /usr/local/sbin/colonizer-set-ntp

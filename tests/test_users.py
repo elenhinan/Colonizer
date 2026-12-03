@@ -40,6 +40,7 @@ def _load_isolated_user_modules(config_path):
 	model_mod = _load('webdaemon.model', 'webdaemon/model.py')
 	audit_mod = _load('webdaemon.audit', 'webdaemon/audit.py')
 	auth_mod = _load('webdaemon.auth', 'webdaemon/auth.py')
+	_load('webdaemon.ntptools', 'webdaemon/ntptools.py')
 	_load('webdaemon.barcodeparser', 'webdaemon/barcodeparser.py')
 
 	status_mod = types.ModuleType('webdaemon.status')

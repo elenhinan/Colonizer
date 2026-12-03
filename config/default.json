@@ -9,6 +9,10 @@
       "password": "${DB_PASSWORD}",
       "table": "SETTLEPLATE"
    },
+   "ntp": {
+      "host": "pool.ntp.org",
+      "port": 123
+   },
    "regex": {
       "user": [
          "^user:(?P<user>.+)$"

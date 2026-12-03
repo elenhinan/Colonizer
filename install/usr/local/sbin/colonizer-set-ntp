@@ -1,0 +1,40 @@
+#!/bin/bash
+# Restricted root helper invoked by the 'colonizer' user via sudoers to update
+# host chrony NTP server configuration.
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "Usage: $0 <host> <port>" >&2
+  exit 2
+fi
+
+HOST="$1"
+PORT="$2"
+
+# Strict input validation to prevent config or command injection
+if [[ ! "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$ ]] || [[ "$HOST" == *".."* ]]; then
+  echo "Invalid NTP host: $HOST" >&2
+  exit 2
+fi
+
+if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  echo "Invalid NTP port: $PORT" >&2
+  exit 2
+fi
+
+CHRONY_CONF_DIR="/etc/chrony/conf.d"
+CHRONY_CONF_FILE="${CHRONY_CONF_DIR}/colonizer.conf"
+
+mkdir -p "$CHRONY_CONF_DIR"
+cat > "$CHRONY_CONF_FILE" <<EOF
+# Managed by Colonizer (colonizer-set-ntp)
+server ${HOST} port ${PORT} iburst
+EOF
+chmod 644 "$CHRONY_CONF_FILE"
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl enable chrony >/dev/null 2>&1 || true
+  systemctl reload-or-restart chrony
+fi
+
+echo "Updated ${CHRONY_CONF_FILE} (${HOST}:${PORT}) and reloaded chrony."

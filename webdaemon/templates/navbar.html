@@ -31,6 +31,7 @@
 				<div class="dropdown-menu">
 					<a class="dropdown-item" href="/admin/settings">General</a>
 					<a class="dropdown-item" href="/admin/database">Database</a>
+					<a class="dropdown-item" href="/admin/ntp">Time / NTP</a>
 					<a class="dropdown-item" href="/admin/users">Users</a>
 					<a class="dropdown-item" href="/calibrate">Camera</a>
 					<a class="dropdown-item" href="/admin/barcodes">Barcodes</a>
@@ -82,6 +83,7 @@
 			<li class="nav-text status {{'status-online' if g.status['camera']}}" title="Camera" id="status_camera"><i class="fa fa-camera"></i></li>
 			<li class="nav-item status {{'status-online' if g.status['sql']}}" title="SQL" id="status_sql"><i class="fa fa-database"></i></li>
 			<li class="nav-item status {{'status-online' if g.status['storage']}}" title="Filesystem" id="status_storage"><i class="fa fa-server"></i></li>
+			<li class="nav-item status {{'status-online' if g.status.get('ntp')}}" title="NTP Time Sync" id="status_ntp"><i class="fa fa-clock"></i></li>
 		</ul>
 	</div>
 </nav>

@@ -5,6 +5,7 @@ from settings import settings
 from datetime import datetime, timedelta
 import os
 import hwlayer.client
+from webdaemon.ntptools import get_host_ntp_status
 
 class ServiceMonitor(Timer):
 	sleeptimer = 600
@@ -14,7 +15,8 @@ class ServiceMonitor(Timer):
 		self._status = {
 			'sql': False,
 			'camera': False,
-			'storage': False
+			'storage': False,
+			'ntp': False
 		}
 		self._lastaccess = datetime.now()
 		self._lastupdate = datetime.now()
@@ -56,6 +58,9 @@ class ServiceMonitor(Timer):
 
 		# check storage status
 		self._status['storage'] = os.path.ismount(settings['general']['mountpoint'])
+
+		# check NTP time sync status
+		self._status['ntp'] = bool(get_host_ntp_status().get('synchronized', False))
 
 		# timestamp status
 		self._lastupdate = datetime.now()

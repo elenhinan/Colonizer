@@ -197,7 +197,7 @@ apt install upgrade -y
 apt install -y --no-install-recommends python3-virtualenv libgl1
 apt install -y --no-install-recommends unixodbc unixodbc-dev odbcinst git wget unzip
 apt install -y --no-install-recommends libcamera-dev libcap-dev
-apt install -y --no-install-recommends nginx supervisor redis watchdog
+apt install -y --no-install-recommends nginx supervisor redis watchdog chrony
 
 # clone source code from git
 git clone https://github.com/elenhinan/Colonizer.git $INSTALL_DIR
@@ -265,8 +265,10 @@ usermod -a -G video colonizer
 # install microsoft ODBC driver
 install_odbc_driver
 
-# # setup timeserver
-#vi /etc/systemd/timesyncd.conf
-#> NTP=<hostname>
-#systemctl restart systemd-timesyncd
-#timedatectl show-timesync --all
+# setup chrony NTP relay helper and restricted sudoers rule
+install -o root -g root -m 755 "$INSTALL_DIR/install/usr/local/sbin/colonizer-set-ntp" /usr/local/sbin/colonizer-set-ntp
+chown root:root /etc/sudoers.d/colonizer-ntp
+chmod 440 /etc/sudoers.d/colonizer-ntp
+visudo -cf /etc/sudoers.d/colonizer-ntp
+systemctl enable chrony
+systemctl restart chrony

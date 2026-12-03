@@ -43,6 +43,7 @@ def _load_isolated_audit_modules(config_path):
 	model_mod = _load('webdaemon.model', 'webdaemon/model.py')
 	audit_mod = _load('webdaemon.audit', 'webdaemon/audit.py')
 	_load('webdaemon.auth', 'webdaemon/auth.py')
+	_load('webdaemon.ntptools', 'webdaemon/ntptools.py')
 	bp_mod = _load('webdaemon.barcodeparser', 'webdaemon/barcodeparser.py')
 
 	# Stub servicemonitor to avoid background thread/ZMQ

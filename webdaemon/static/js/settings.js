@@ -120,6 +120,20 @@ function initSettingsForm(options) {
 		const details = $('#db-test-details').empty();
 
 		if (data.ok) {
+			if (data.server_time_utc !== undefined) {
+				summary.append(
+					$('<span>').addClass('badge badge-success').text(`Reachable (${data.latency_ms} ms)`),
+					$('<span>').addClass('badge badge-info ml-2').text(`Offset: ${data.offset_ms} ms`),
+					$('<span>').addClass('badge badge-secondary ml-2').text(`Stratum ${data.stratum}`)
+				);
+				details.append(
+					$('<div>').addClass('text-muted').append(
+						$('<strong>').text('NTP Server Time: '),
+						$('<span>').addClass('text-monospace').text(data.server_time_utc)
+					)
+				).show();
+				return;
+			}
 			summary.append(
 				$('<span>').addClass('badge badge-success').text(`Connected (${data.latency_ms} ms)`)
 			);
@@ -171,7 +185,7 @@ function initSettingsForm(options) {
 
 		$('#db-test-summary').empty().append(
 			$('<span>').addClass('badge badge-info').text('Testing...'),
-			$('<span>').addClass('small text-muted ml-2').text('Connecting to SQL server (5s timeout)...')
+			$('<span>').addClass('small text-muted ml-2').text(cfg.testingMessage || 'Connecting to server...')
 		);
 		$('#db-test-details').hide().empty();
 
@@ -223,7 +237,10 @@ function initSettingsForm(options) {
 				savedConfig = Object.assign({}, data[cfg.payloadKey]);
 				applyToUI(savedConfig);
 
-				const msg = `Saved ${cfg.saveLabel} to ${data.saved_file} (backup: ${data.backup_file})${cfg.saveSuccessSuffix}.`;
+				let msg = `Saved ${cfg.saveLabel} to ${data.saved_file} (backup: ${data.backup_file})${cfg.saveSuccessSuffix}.`;
+				if (data.host_apply && data.host_apply.message) {
+					msg += ` ${data.host_apply.message}`;
+				}
 				$('#save-success-text').text(msg);
 				$('#save-success').show();
 			},
