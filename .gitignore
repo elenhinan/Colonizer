@@ -18,4 +18,5 @@ webdaemon/static/jsoneditor
 webdaemon/static/css/bootstrap_themed.css.map
 webdaemon/static/css/bootstrap_themed.css
 webdaemon/static/2021-08-17_-_8_Bit_Nostalgia_-_www.FesliyanStudios.com.mp3
-webdaemon/static/fonts/joystix_monospace.otf
+webdaemon/static/fonts
+flask_session

@@ -1,6 +1,19 @@
 {% extends "interface.html" %}
 
 {% block page_content %}
+<style>
+@keyframes hiscore-wave-x {
+	0%, 100% { transform: translateX(-10px); }
+	50% { transform: translateX(10px); }
+}
+.hiscore p {
+	animation: hiscore-wave-x 2.4s ease-in-out infinite;
+	will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+	.hiscore p { animation: none; }
+}
+</style>
 <audio autoplay hidden>
 	<source src="/static/2021-08-17_-_8_Bit_Nostalgia_-_www.FesliyanStudios.com.mp3" type="audio/mpeg">
 </audio>
@@ -31,13 +44,20 @@
 var n=50;
 var fps=30;
 var stars=new Array(n);
-var size=0.005;
-var speed=1.01;
+var starEls=new Array(n);
+var size=0.003;
+var speed=1.05;
 
 function init_stars() {
-   for (let i=0; i<100; i++) {
+   let svg = document.getElementById("starfield");
+   for (let i=0; i<n; i++) {
       stars[i] = new Array(3);
       gen_star(i,1);
+      let rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute('width', size);
+      rect.setAttribute('height', size);
+      svg.appendChild(rect);
+      starEls[i] = rect;
    }
 }
 
@@ -48,30 +68,25 @@ function gen_star(i,f) {
 }
 
 function update_stars() {
-   let oldsvg = document.getElementById("starfield");
-   let newsvg = oldsvg.cloneNode();
    for(let i=0; i<n; i++) {
-      let rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
       if (Math.abs(stars[i][0]) > 1 || Math.abs(stars[i][1]) > 1) {
          gen_star(i,0.1);
       }
       var x = stars[i][0] * speed;
       var y = stars[i][1] * speed;
-      var s = Math.sqrt(x**2 + y**2)*size*stars[i][2];
-      rect.setAttribute('x', (x+0.5).toFixed(4));
-      rect.setAttribute('y', (y+0.5).toFixed(4));
-      rect.setAttribute('width', size);
-      rect.setAttribute('height', size);
+      starEls[i].setAttribute('x', (x+0.5).toFixed(4));
+      starEls[i].setAttribute('y', (y+0.5).toFixed(4));
       stars[i][0] = x;
       stars[i][1] = y;
-
-      newsvg.append(rect);
    }
-   oldsvg.replaceWith(newsvg);
 }
 
+document.querySelectorAll('.hiscore p').forEach((p, row) => {
+   p.style.animationDelay = `${-((row * 0.2) % 2.4).toFixed(2)}s`;
+});
+
 init_stars();
-setInterval(update_stars, fps/1000);
+setInterval(update_stars, 1000 / fps);
 
 </script>
 {% endblock %}
