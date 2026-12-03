@@ -237,7 +237,12 @@ function processRectangleCoordinates(normX, normY, normWidth, normHeight) {
 		cert: 1.00,      // Manual additions get 100% certainty
 		id: cfu_newid(), // Generate a unique ID
 		label: 0,
-		bbox: [tightNormY, tightNormX, tightNormY + tightNormHeight, tightNormX + tightNormWidth], 
+		bbox: [
+			round4(tightNormY),
+			round4(tightNormX),
+			round4(tightNormY + tightNormHeight),
+			round4(tightNormX + tightNormWidth)
+		], 
 		override: true
 	};
 	

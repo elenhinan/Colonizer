@@ -416,6 +416,32 @@ class AuditTrailTestCase(unittest.TestCase):
 			self.assertIn('ABC1234567', entry.Reason)
 			self.assertIn('2026-12-03T12:10:00', entry.Reason)
 
+	def test_colonies_bbox_rounded_on_create_and_update(self):
+		Settleplate = self.model_mod.Settleplate
+		db = self.db_mod.db
+		raw = '[{"cert":1,"id":0,"label":0,"bbox":[0.3319,0.0485,0.37999999999999995,0.0804000001],"override":true}]'
+		expected = '[{"cert":1,"id":0,"label":0,"bbox":[0.3319,0.0485,0.38,0.0804],"override":true}]'
+
+		with self.app.app_context():
+			sp = Settleplate(
+				Username='oper1',
+				Barcode='COL123',
+				Batch='ABC1234567',
+				Location='RoomA',
+				Counts=1,
+				Colonies=raw.encode('utf-8'),
+			)
+			self.assertEqual(sp.Colonies, expected)
+			db.session.add(sp)
+			db.session.commit()
+
+			# Update path also rounds bbox
+			sp.Colonies = '[{"cert":1,"id":0,"label":0,"bbox":[0.11111,0.22226,0.33334,0.44449],"override":true}]'
+			self.assertEqual(
+				sp.Colonies,
+				'[{"cert":1,"id":0,"label":0,"bbox":[0.1111,0.2223,0.3333,0.4445],"override":true}]',
+			)
+
 
 if __name__ == '__main__':
 	unittest.main()

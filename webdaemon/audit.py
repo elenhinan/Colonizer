@@ -5,7 +5,7 @@ from datetime import date, datetime
 from flask import current_app, g, has_request_context, request
 from settings import settings
 from webdaemon.database import db
-from webdaemon.model import AuditLog, SettleplateDeleted
+from webdaemon.model import AuditLog, SettleplateDeleted, normalize_colonies_json
 
 SENSITIVE_FIELDS = frozenset({'adminpwd', 'password', 'secret', 'secret_key'})
 
@@ -85,6 +85,8 @@ def _serialize_value(value, field_name=None):
 		return value.isoformat()
 	if isinstance(value, (dict, list)):
 		return json.dumps(value, sort_keys=True)
+	if field_name == 'Colonies':
+		return normalize_colonies_json(value)
 	return str(value)
 
 

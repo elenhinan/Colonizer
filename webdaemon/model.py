@@ -1,12 +1,35 @@
+import json
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import event
-from sqlalchemy.orm import deferred
+from sqlalchemy.orm import deferred, validates
 from flask_wtf import FlaskForm
 from wtforms import StringField, DateTimeField, DateField, FloatField, IntegerField, validators, HiddenField, FieldList
 from webdaemon.database import db
 from webdaemon.version import __version__
 
 # using sqlacodegen db_uri
+
+def normalize_colonies_json(value):
+	if value is None:
+		return None
+	if isinstance(value, (bytes, bytearray, memoryview)):
+		value = bytes(value).decode('utf-8', errors='replace')
+	if not isinstance(value, str) or not value.strip():
+		return value
+	try:
+		parsed = json.loads(value)
+	except (ValueError, TypeError):
+		return value
+	if not isinstance(parsed, list):
+		return value
+	for item in parsed:
+		if isinstance(item, dict) and isinstance(item.get('bbox'), list):
+			item['bbox'] = [
+				round(float(v), 4) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+				for v in item['bbox']
+			]
+	return json.dumps(parsed, separators=(',', ':'))
+
 
 class Settleplate(db.Model):
 	__tablename__ = 'SETTLEPLATE'
@@ -33,6 +56,10 @@ class Settleplate(db.Model):
 			self.ScanDate = now.replace(microsecond=0)
 			self.Exported = False
 			self.Version = f"WebApp {__version__}"
+
+	@validates('Colonies')
+	def _validate_colonies(self, key, value):
+		return normalize_colonies_json(value)
 
 	def __repr__(self):
 		return '<Settleplate %r>' % self.ID
