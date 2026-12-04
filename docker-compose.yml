@@ -1,6 +1,7 @@
 services:
   redis:
     image: redis:7-alpine
+    container_name: colonizer-redis
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -8,8 +9,26 @@ services:
       timeout: 3s
       retries: 3
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: colonizer-postgres
+    profiles: ["local-db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-colonizer}
+      POSTGRES_USER: ${DB_USER:-colonizer}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-colonizer}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-colonizer} -d ${DB_NAME:-colonizer}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   webdaemon:
     image: ${COLONIZER_IMAGE:-ghcr.io/elenhinan/colonizer-web:latest}
+    container_name: colonizer-webdaemon
     build:
       context: .
       dockerfile: Dockerfile
@@ -17,6 +36,9 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+        required: false
     extra_hosts:
       # Allows connecting to native hwlayer running on the same Raspberry Pi host
       - "host.docker.internal:host-gateway"
@@ -24,15 +46,26 @@ services:
       SETTLEPLATE_CONFIG: ${SETTLEPLATE_CONFIG:-production}
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      DB_TYPE: ${DB_TYPE:-postgresql}
+      DB_DRIVER: ${DB_DRIVER:-psycopg2}
+      DB_HOST: ${DB_HOST:-postgres}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-colonizer}
+      DB_USER: ${DB_USER:-colonizer}
+      DB_PASSWORD: ${DB_PASSWORD:-colonizer}
       HWLAYER_HOST: ${HWLAYER_HOST:-host.docker.internal}
       HWLAYER_PORT: ${HWLAYER_PORT:-3117}
       HWLAYER_TOKEN: ${HWLAYER_TOKEN:-}
     volumes:
-      - ./config:/app/config
-      - ${DATA_DIR:-/mnt/data}:/mnt/data
+      - config_data:/app/config
+      # Mount parent /mnt with rslave so host SMB/NFS mounts at /mnt/data propagate
+      # into the container and os.path.ismount('/mnt/data') accurately reflects mount state
+      - ${MNT_DIR:-/mnt}:/mnt:rslave
+      - static_files:/src/static
 
   nginx:
     image: nginx:1.27-alpine
+    container_name: colonizer-nginx
     restart: unless-stopped
     depends_on:
       - webdaemon
@@ -40,3 +73,9 @@ services:
       - "${HTTP_PORT:-80}:80"
     volumes:
       - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - static_files:/src/static:ro
+
+volumes:
+  config_data:
+  pg_data:
+  static_files:

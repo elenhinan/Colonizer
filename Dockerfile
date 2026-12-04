@@ -85,11 +85,14 @@ COPY --from=assets /build/webdaemon/static /app/webdaemon/static
 COPY hwlayer/__init__.py hwlayer/client.py /app/hwlayer/
 COPY models /app/models
 COPY config/default.json /app/config/default.json
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # Run as unprivileged user
 RUN useradd --create-home --shell /usr/sbin/nologin colonizer \
-    && mkdir -p /app/config /mnt/data \
-    && chown -R colonizer:colonizer /app /mnt/data
+    && mkdir -p /app/config /mnt/data /src/static \
+    && chmod +x /usr/local/bin/entrypoint.sh \
+    && chmod -R a+rX /app/webdaemon/static \
+    && chown -R colonizer:colonizer /app /mnt/data /src/static
 
 USER colonizer
 
@@ -98,4 +101,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login', timeout=3)" || exit 1
 
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "4", "--max-requests", "200", "--max-requests-jitter", "50", "webdaemon:app"]
