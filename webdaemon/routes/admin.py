@@ -19,6 +19,14 @@ from webdaemon.ntptools import (
 	test_ntp_server,
 	validate_ntp_settings,
 )
+from webdaemon.smbtools import (
+	ALLOWED_SMB_VERSIONS,
+	get_smb_mount_status,
+	mount_smb,
+	test_smb_connection,
+	unmount_smb,
+	validate_smb_settings,
+)
 from webdaemon.auth import (
 	get_password_policy,
 	hash_password,
@@ -141,13 +149,6 @@ GENERAL_GROUPS = [
 		'title': 'Storage & Filesystem',
 		'icon': 'fa-hdd',
 		'fields': [
-			{
-				'key': 'mountpoint',
-				'label': 'Storage Mountpoint',
-				'type': 'text',
-				'default': '/mnt/data',
-				'description': 'Mountpoint checked by the service monitor for the navbar storage status indicator.',
-			},
 			{
 				'key': 'savepath',
 				'label': 'Image Save Path',
@@ -352,7 +353,7 @@ def _validate_general_payload(incoming: dict):
 			if not isinstance(val, str):
 				field_errors[key] = 'Must be a text value.'
 				continue
-			if key in ('mountpoint', 'savepath') and val.strip() == '':
+			if key == 'savepath' and val.strip() == '':
 				field_errors[key] = 'This field is required.'
 				continue
 			cleaned[key] = val
@@ -1051,3 +1052,205 @@ def admin_ntp_save():
 		'backup_file': os.path.basename(backup_path),
 		'host_apply': host_apply,
 	})
+
+
+def _get_current_smb_config():
+	current = settings._data.get('smb', {})
+	return {
+		'enabled': bool(current.get('enabled', False)),
+		'share': current.get('share', ''),
+		'mountpoint': current.get('mountpoint') or '/mnt/data',
+		'username': current.get('username', ''),
+		'password': current.get('password', ''),
+		'domain': current.get('domain', ''),
+		'version': current.get('version', '3.0') or '3.0',
+	}
+
+
+def _safe_record_smb_event(action: str, detail: dict, reason=None):
+	try:
+		record_event(
+			action=action,
+			entity_type='smb_mount',
+			entity_id=detail.get('mountpoint', '/mnt/data'),
+			new_value=detail,
+			reason=reason,
+		)
+		db.session.commit()
+	except Exception as e:
+		try:
+			db.session.rollback()
+		except Exception:
+			pass
+		current_app.logger.warning(f"Could not write SMB audit event ({action}): {e}")
+
+
+@blueprint.route('/smb', methods=['GET'])
+def admin_smb():
+	if not g.isAdmin:
+		abort(404)
+
+	current = _get_current_smb_config()
+	savepath = settings._data.get('general', {}).get('savepath', '')
+	mount_status = get_smb_mount_status(current['mountpoint'], savepath=savepath)
+
+	# Never expose saved password to template; send a boolean flag instead
+	smb_config_ui = {k: v for k, v in current.items() if k != 'password'}
+	smb_config_ui['has_password'] = bool(current.get('password'))
+
+	return render_template(
+		'smb.html',
+		smb_config=smb_config_ui,
+		smb_versions=ALLOWED_SMB_VERSIONS,
+		mount_status=mount_status,
+	)
+
+
+@blueprint.route('/smb/test', methods=['POST'])
+def admin_smb_test():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('smb')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected smb object.'}), 400
+
+	existing = _get_current_smb_config()
+	cleaned, field_errors = validate_smb_settings(
+		incoming,
+		existing_password=existing.get('password', ''),
+		require_share=True,
+	)
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before testing.',
+			'field_errors': field_errors,
+		}), 400
+
+	result = test_smb_connection(cleaned)
+	return jsonify(result)
+
+
+@blueprint.route('/smb/save', methods=['POST'])
+def admin_smb_save():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	payload = request.get_json(silent=True) or {}
+	incoming = payload.get('smb')
+	if not isinstance(incoming, dict):
+		return jsonify({'ok': False, 'error': 'Invalid request payload: expected smb object.'}), 400
+
+	existing = _get_current_smb_config()
+	cleaned, field_errors = validate_smb_settings(
+		incoming,
+		existing_password=existing.get('password', ''),
+		require_share=False,
+	)
+	if field_errors:
+		return jsonify({
+			'ok': False,
+			'error': 'Please fix the highlighted fields before saving.',
+			'field_errors': field_errors,
+		}), 400
+
+	old_smb = dict(settings._data.get('smb', {}))
+	settings['smb'] = dict(cleaned)
+
+	backup_path = settings.save()
+
+	safe_record_config_change(
+		'smb',
+		old_smb,
+		cleaned,
+		entity_id=os.path.basename(settings._filepath),
+		reason=payload.get('reason'),
+	)
+
+	mount_result = None
+	if cleaned['enabled']:
+		mount_result = mount_smb(cleaned)
+		_safe_record_smb_event(
+			'SMB_MOUNT',
+			{
+				'share': cleaned['share'],
+				'mountpoint': cleaned['mountpoint'],
+				'ok': bool(mount_result.get('ok')),
+				'detail': mount_result.get('message') or mount_result.get('error'),
+			},
+			reason=payload.get('reason'),
+		)
+
+	if servicemonitor._app is not None:
+		Thread(target=servicemonitor.check_services, daemon=True).start()
+
+	savepath = settings._data.get('general', {}).get('savepath', '')
+	mount_status = get_smb_mount_status(cleaned['mountpoint'], savepath=savepath)
+	smb_ui = {k: v for k, v in cleaned.items() if k != 'password'}
+	smb_ui['has_password'] = bool(cleaned.get('password'))
+
+	return jsonify({
+		'ok': True,
+		'smb': smb_ui,
+		'saved_file': os.path.basename(settings._filepath),
+		'backup_file': os.path.basename(backup_path) if backup_path else None,
+		'mount_result': mount_result,
+		'mount_status': mount_status,
+	})
+
+
+@blueprint.route('/smb/mount', methods=['POST'])
+def admin_smb_mount():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	current = _get_current_smb_config()
+	cleaned, field_errors = validate_smb_settings(
+		current,
+		existing_password=current.get('password', ''),
+		require_share=True,
+	)
+	if field_errors:
+		return jsonify({'ok': False, 'error': 'SMB share settings are incomplete.', 'field_errors': field_errors}), 400
+
+	result = mount_smb(cleaned)
+	_safe_record_smb_event(
+		'SMB_MOUNT',
+		{
+			'share': cleaned['share'],
+			'mountpoint': cleaned['mountpoint'],
+			'ok': bool(result.get('ok')),
+			'detail': result.get('message') or result.get('error'),
+		},
+	)
+	if servicemonitor._app is not None:
+		Thread(target=servicemonitor.check_services, daemon=True).start()
+
+	savepath = settings._data.get('general', {}).get('savepath', '')
+	result['mount_status'] = get_smb_mount_status(cleaned['mountpoint'], savepath=savepath)
+	return jsonify(result)
+
+
+@blueprint.route('/smb/umount', methods=['POST'])
+def admin_smb_umount():
+	if not g.isAdmin:
+		return jsonify({'error': 'Admin access required'}), 403
+
+	current = _get_current_smb_config()
+	result = unmount_smb(current['mountpoint'])
+	_safe_record_smb_event(
+		'SMB_UNMOUNT',
+		{
+			'mountpoint': current['mountpoint'],
+			'ok': bool(result.get('ok')),
+			'detail': result.get('message') or result.get('error'),
+		},
+	)
+	if servicemonitor._app is not None:
+		Thread(target=servicemonitor.check_services, daemon=True).start()
+
+	savepath = settings._data.get('general', {}).get('savepath', '')
+	result['mount_status'] = get_smb_mount_status(current['mountpoint'], savepath=savepath)
+	return jsonify(result)

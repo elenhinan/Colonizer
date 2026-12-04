@@ -1,8 +1,10 @@
+import ctypes
 import os
 import re
 import socket
 import struct
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 
@@ -98,6 +100,47 @@ def test_ntp_server(host: str, port: int = 123, timeout: float = 3.0) -> dict:
 			sock.close()
 
 
+def _get_kernel_ntp_status(host_time_utc: str):
+	"""Read Linux kernel NTP sync state via unprivileged adjtimex() (works inside Docker)."""
+	if not sys.platform.startswith('linux'):
+		return None
+
+	class _Timeval(ctypes.Structure):
+		_fields_ = [('tv_sec', ctypes.c_long), ('tv_usec', ctypes.c_long)]
+
+	class _Timex(ctypes.Structure):
+		_fields_ = [
+			('modes', ctypes.c_uint), ('offset', ctypes.c_long), ('freq', ctypes.c_long),
+			('maxerror', ctypes.c_long), ('esterror', ctypes.c_long), ('status', ctypes.c_int),
+			('constant', ctypes.c_long), ('precision', ctypes.c_long), ('tolerance', ctypes.c_long),
+			('time', _Timeval), ('tick', ctypes.c_long), ('ppsfreq', ctypes.c_long),
+			('jitter', ctypes.c_long), ('shift', ctypes.c_int), ('stabil', ctypes.c_long),
+			('jitcnt', ctypes.c_long), ('calcnt', ctypes.c_long), ('errcnt', ctypes.c_long),
+			('stbcnt', ctypes.c_long), ('tai', ctypes.c_int),
+			('_pad', ctypes.c_int * 11),
+		]
+
+	try:
+		libc = ctypes.CDLL('libc.so.6')
+		tx = _Timex()
+		rc = libc.adjtimex(ctypes.byref(tx))
+		if rc < 0:
+			return None
+		# Linux <sys/timex.h>: TIME_ERROR == 5, STA_UNSYNC == 0x0040
+		synchronized = (rc != 5) and ((tx.status & 0x0040) == 0)
+		return {
+			'synchronized': synchronized,
+			'backend': 'kernel-adjtimex',
+			'source': 'host kernel clock',
+			'stratum': None,
+			'system_time': f'est error {tx.esterror / 1000.0:.3f} ms',
+			'leap_status': 'Normal' if synchronized else 'Not synchronised',
+			'host_time_utc': host_time_utc,
+		}
+	except Exception:
+		return None
+
+
 def get_host_ntp_status() -> dict:
 	"""Read current host NTP synchronization status via chronyc or timedatectl (non-privileged)."""
 	host_time_utc = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
@@ -159,6 +202,11 @@ def get_host_ntp_status() -> dict:
 			}
 	except Exception:
 		pass
+
+	# Fallback to unprivileged Linux kernel adjtimex() (works inside Docker containers)
+	kernel_status = _get_kernel_ntp_status(host_time_utc)
+	if kernel_status is not None:
+		return kernel_status
 
 	return {
 		'synchronized': False,

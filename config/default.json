@@ -13,6 +13,15 @@
       "host": "pool.ntp.org",
       "port": 123
    },
+   "smb": {
+      "enabled": false,
+      "share": "",
+      "mountpoint": "/mnt/data",
+      "username": "",
+      "password": "",
+      "domain": "",
+      "version": "3.0"
+   },
    "hwlayer": {
       "host": "127.0.0.1",
       "port": 3117,
@@ -49,7 +58,6 @@
       "password_min_age_hours": 0,
       "max_failed_logins": 5,
       "lockout_minutes": 15,
-      "mountpoint": "/mnt/data",
       "savepath": "/mnt/data/Data/Colonizer/",
       "autocount": true,
       "sameuser": true,

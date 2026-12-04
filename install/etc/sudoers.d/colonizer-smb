@@ -1,0 +1,2 @@
+# Allow unprivileged colonizer service to mount/unmount configured SMB share only
+colonizer ALL=(root) NOPASSWD: /usr/local/sbin/colonizer-mount-smb

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import os
 import hwlayer.client
 from webdaemon.ntptools import get_host_ntp_status
+from webdaemon.smbtools import ensure_smb_mounted
 
 class ServiceMonitor(Timer):
 	sleeptimer = 600
@@ -56,8 +57,12 @@ class ServiceMonitor(Timer):
 		# check camera status
 		self._status['camera'] = hwlayer.client.is_ready()
 
-		# check storage status
-		self._status['storage'] = os.path.ismount(settings['general']['mountpoint'])
+		# auto-mount SMB share if enabled, then check storage mount status
+		smb_cfg = settings._data.get('smb', {})
+		if smb_cfg.get('enabled'):
+			ensure_smb_mounted(smb_cfg)
+		mountpoint = smb_cfg.get('mountpoint') or '/mnt/data'
+		self._status['storage'] = os.path.ismount(mountpoint)
 
 		# check NTP time sync status
 		self._status['ntp'] = bool(get_host_ntp_status().get('synchronized', False))

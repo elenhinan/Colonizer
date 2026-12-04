@@ -16,6 +16,8 @@ if REPO_ROOT not in sys.path:
 from scripts.sync_to_local_pg import (
 	attach_readonly_guard,
 	build_local_schema,
+	load_dotenv_file,
+	parse_args,
 	subtract_months,
 	sync_settleplates,
 	write_local_config,
@@ -146,6 +148,25 @@ class SyncToLocalPgTestCase(unittest.TestCase):
 			self.assertEqual(saved['db']['port'], 5432)
 			self.assertEqual(saved['db']['user'], 'colonizer')
 			self.assertEqual(saved['db']['password'], 'randpw123')
+
+	def test_load_dotenv_and_compose_defaults(self):
+		with tempfile.TemporaryDirectory() as td:
+			env_file = os.path.join(td, '.env')
+			with open(env_file, 'w', encoding='utf-8') as f:
+				f.write("# comment\nDB_NAME=col_dev\nDB_USER=devuser\nDB_PASSWORD='secret 123'\nDB_PORT=5433\n")
+			parsed = load_dotenv_file(env_file)
+			self.assertEqual(parsed['DB_NAME'], 'col_dev')
+			self.assertEqual(parsed['DB_USER'], 'devuser')
+			self.assertEqual(parsed['DB_PASSWORD'], 'secret 123')
+			self.assertEqual(parsed['DB_PORT'], '5433')
+
+			args = parse_args(['testing.json'], env_defaults=parsed)
+			self.assertEqual(args.profile, 'local-db')
+			self.assertEqual(args.container, 'colonizer-postgres')
+			self.assertEqual(args.dbname, 'col_dev')
+			self.assertEqual(args.user, 'devuser')
+			self.assertEqual(args.password, 'secret 123')
+			self.assertEqual(args.port, 5433)
 
 
 if __name__ == '__main__':

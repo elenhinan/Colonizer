@@ -264,3 +264,9 @@ chmod 440 /etc/sudoers.d/colonizer-ntp
 visudo -cf /etc/sudoers.d/colonizer-ntp
 systemctl enable chrony
 systemctl restart chrony
+
+# setup SMB mount helper and restricted sudoers rule
+install -o root -g root -m 755 "$INSTALL_DIR/install/usr/local/sbin/colonizer-mount-smb" /usr/local/sbin/colonizer-mount-smb
+chown root:root /etc/sudoers.d/colonizer-smb
+chmod 440 /etc/sudoers.d/colonizer-smb
+visudo -cf /etc/sudoers.d/colonizer-smb

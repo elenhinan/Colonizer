@@ -117,13 +117,65 @@ def attach_readonly_guard(engine) -> None:
 			raise PermissionError(f"Refusing to execute write statement on read-only remote DB: {statement[:80]}")
 
 
-def _run_docker(args: list, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess:
+def load_dotenv_file(path: str = None) -> dict:
+	"""Parse a simple KEY=VALUE .env file (matching Docker Compose defaults)."""
+	env_path = path or os.path.join(REPO_ROOT, '.env')
+	values = {}
+	if not os.path.isfile(env_path):
+		return values
+	with open(env_path, 'r', encoding='utf-8') as f:
+		for raw_line in f:
+			line = raw_line.strip()
+			if not line or line.startswith('#') or '=' not in line:
+				continue
+			key, val = line.split('=', 1)
+			key = key.strip()
+			val = val.strip()
+			if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+				val = val[1:-1]
+			if key:
+				values[key] = val
+	return values
+
+
+def _run_docker(args: list, capture: bool = True, check: bool = True, cwd: str = None) -> subprocess.CompletedProcess:
 	return subprocess.run(
 		['docker'] + args,
 		capture_output=capture,
 		text=True,
 		check=check,
+		cwd=cwd or REPO_ROOT,
 	)
+
+
+def _inspect_container_env(container: str) -> dict:
+	res = _run_docker(['inspect', '--format', '{{json .Config.Env}}', container], check=False)
+	if res.returncode != 0 or not res.stdout.strip():
+		return {}
+	try:
+		env_list = json.loads(res.stdout.strip()) or []
+	except json.JSONDecodeError:
+		return {}
+	env = {}
+	for item in env_list:
+		if isinstance(item, str) and '=' in item:
+			k, v = item.split('=', 1)
+			env[k] = v
+	return env
+
+
+def _inspect_pg_data_volume(container: str):
+	res = _run_docker(['inspect', '--format', '{{json .Mounts}}', container], check=False)
+	if res.returncode != 0 or not res.stdout.strip():
+		return None
+	try:
+		mounts = json.loads(res.stdout.strip()) or []
+	except json.JSONDecodeError:
+		return None
+	for m in mounts:
+		if m.get('Destination') == '/var/lib/postgresql/data' and m.get('Type') == 'volume':
+			return m.get('Name')
+	return None
 
 
 def _wait_for_postgres(container: str, user: str, dbname: str, timeout_s: int = 30) -> None:
@@ -142,57 +194,36 @@ def _wait_for_postgres(container: str, user: str, dbname: str, timeout_s: int = 
 
 def ensure_postgres_container(
 	container: str,
-	port: int,
 	user: str,
 	dbname: str,
-	image: str,
-	output_config_path: str,
+	password: str = None,
+	profile: str = 'local-db',
+	service: str = 'postgres',
 	reset: bool = False,
-) -> str:
-	"""Ensure the local PostgreSQL Docker container is running and return its password."""
+) -> tuple:
+	"""Ensure the docker-compose local-db PostgreSQL container is running.
+
+	Returns (resolved_user, resolved_dbname, resolved_password).
+	"""
 	if reset:
-		existing = _run_docker(['ps', '-aq', '--filter', f'name=^/{container}$'], check=False).stdout.strip()
-		if existing:
-			print(f"Removing existing container '{container}' (--reset)...")
-			_run_docker(['rm', '-f', container])
+		vol_name = _inspect_pg_data_volume(container)
+		print(f"Removing existing compose service '{service}' (--reset)...")
+		_run_docker(['compose', '--profile', profile, 'rm', '-sf', service], check=False)
+		if vol_name:
+			print(f"Removing PostgreSQL data volume '{vol_name}' (--reset)...")
+			_run_docker(['volume', 'rm', '-f', vol_name], check=False)
 
-	running = _run_docker(['ps', '-q', '--filter', f'name=^/{container}$', '--filter', 'status=running'], check=False).stdout.strip()
-	existing = _run_docker(['ps', '-aq', '--filter', f'name=^/{container}$'], check=False).stdout.strip()
+	print(f"Ensuring docker-compose service '{service}' (profile '{profile}') is running...")
+	_run_docker(['compose', '--profile', profile, 'up', '-d', service])
 
-	if existing:
-		if not running:
-			print(f"Starting existing PostgreSQL container '{container}'...")
-			_run_docker(['start', container])
-		else:
-			print(f"Reusing running PostgreSQL container '{container}'.")
-		_wait_for_postgres(container, user, dbname)
+	container_env = _inspect_container_env(container)
+	resolved_user = container_env.get('POSTGRES_USER') or user
+	resolved_dbname = container_env.get('POSTGRES_DB') or dbname
+	resolved_password = password if password is not None else (container_env.get('POSTGRES_PASSWORD') or 'colonizer')
 
-		if os.path.isfile(output_config_path):
-			with open(output_config_path, 'r') as f:
-				existing_cfg = json.load(f)
-			existing_pw = existing_cfg.get('db', {}).get('password')
-			if existing_pw:
-				return existing_pw
-
-		raise RuntimeError(
-			f"Container '{container}' already exists, but no existing password was found in "
-			f"'{output_config_path}'. Pass --reset to recreate the container with a fresh password."
-		)
-
-	password = generate_password()
-	print(f"Starting new PostgreSQL container '{container}' ({image}) on port {port}...")
-	_run_docker([
-		'run', '-d',
-		'--name', container,
-		'-e', f'POSTGRES_USER={user}',
-		'-e', f'POSTGRES_PASSWORD={password}',
-		'-e', f'POSTGRES_DB={dbname}',
-		'-p', f'{port}:5432',
-		image,
-	])
-	_wait_for_postgres(container, user, dbname)
-	print(f"PostgreSQL container '{container}' is ready.")
-	return password
+	_wait_for_postgres(container, resolved_user, resolved_dbname)
+	print(f"PostgreSQL container '{container}' is ready (db={resolved_dbname}, user={resolved_user}).")
+	return resolved_user, resolved_dbname, resolved_password
 
 
 def write_local_config(source_cfg: dict, output_path: str, host: str, port: int, dbname: str, user: str, password: str, table: str) -> str:
@@ -399,19 +430,27 @@ def sync_settleplates(
 	return stats
 
 
-def parse_args(argv=None):
+def parse_args(argv=None, env_defaults: dict = None):
+	env = env_defaults if env_defaults is not None else load_dotenv_file()
+	default_port = int(os.environ.get('DB_PORT') or env.get('DB_PORT') or 5432)
+	default_dbname = os.environ.get('DB_NAME') or env.get('DB_NAME') or 'colonizer'
+	default_user = os.environ.get('DB_USER') or env.get('DB_USER') or 'colonizer'
+	default_password = os.environ.get('DB_PASSWORD') or env.get('DB_PASSWORD')
+
 	parser = argparse.ArgumentParser(
-		description='Copy the last N months of settleplate registrations and all linked scans to a local Docker PostgreSQL DB.'
+		description='Copy the last N months of settleplate registrations and all linked scans to the local docker-compose PostgreSQL DB (profile: local-db).'
 	)
 	parser.add_argument('config', help='Source config file (e.g. testing.json or config/testing.json)')
 	parser.add_argument('-n', '--months', type=int, default=12, help='Number of months of registrations to copy (default: 12)')
 	parser.add_argument('-o', '--output', default=os.path.join('config', 'local.json'), help='Output config JSON path (default: config/local.json)')
+	parser.add_argument('--no-config', action='store_true', help='Skip writing a local config JSON file (useful when webdaemon uses docker-compose .env)')
 	parser.add_argument('--container', default='colonizer-postgres', help='Docker container name (default: colonizer-postgres)')
-	parser.add_argument('--port', type=int, default=5432, help='Local PostgreSQL host port (default: 5432)')
-	parser.add_argument('--dbname', default='colonizer', help='Local PostgreSQL database name (default: colonizer)')
-	parser.add_argument('--user', default='colonizer', help='Local PostgreSQL username (default: colonizer)')
-	parser.add_argument('--image', default='postgres:16-alpine', help='PostgreSQL Docker image (default: postgres:16-alpine)')
-	parser.add_argument('--reset', action='store_true', help='Remove and recreate the PostgreSQL container from scratch')
+	parser.add_argument('--profile', default='local-db', help='Docker Compose profile for PostgreSQL (default: local-db)')
+	parser.add_argument('--port', type=int, default=default_port, help=f'Local PostgreSQL host port (default: {default_port})')
+	parser.add_argument('--dbname', default=default_dbname, help=f'Local PostgreSQL database name (default: {default_dbname})')
+	parser.add_argument('--user', default=default_user, help=f'Local PostgreSQL username (default: {default_user})')
+	parser.add_argument('--password', default=default_password, help='Local PostgreSQL password (defaults to .env DB_PASSWORD or running container env)')
+	parser.add_argument('--reset', action='store_true', help='Remove and recreate the PostgreSQL container and its pg_data volume from scratch')
 	parser.add_argument('--dry-run', action='store_true', help='Query remote DB and report counts without copying data')
 	return parser.parse_args(argv)
 
@@ -435,29 +474,29 @@ def main(argv=None):
 
 	local_engine = None
 	try:
-		password = ensure_postgres_container(
+		pg_user, pg_dbname, pg_password = ensure_postgres_container(
 			container=args.container,
-			port=args.port,
 			user=args.user,
 			dbname=args.dbname,
-			image=args.image,
-			output_config_path=out_path,
+			password=args.password,
+			profile=args.profile,
 			reset=args.reset,
 		)
 
-		written_cfg = write_local_config(
-			source_cfg=source_cfg,
-			output_path=out_path,
-			host='localhost',
-			port=args.port,
-			dbname=args.dbname,
-			user=args.user,
-			password=password,
-			table=table_name,
-		)
-		print(f"Wrote local config to: {written_cfg}")
+		if not args.no_config:
+			written_cfg = write_local_config(
+				source_cfg=source_cfg,
+				output_path=out_path,
+				host='localhost',
+				port=args.port,
+				dbname=pg_dbname,
+				user=pg_user,
+				password=pg_password,
+				table=table_name,
+			)
+			print(f"Wrote local config to: {written_cfg}")
 
-		local_uri = f"postgresql+psycopg2://{args.user}:{password}@localhost:{args.port}/{args.dbname}"
+		local_uri = f"postgresql+psycopg2://{pg_user}:{pg_password}@127.0.0.1:{args.port}/{pg_dbname}"
 		local_engine = create_engine(local_uri, connect_args={'connect_timeout': 10})
 
 		print(f"Syncing plates registered in the last {args.months} month(s)...")

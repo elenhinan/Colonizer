@@ -14,6 +14,8 @@ services:
     container_name: colonizer-postgres
     profiles: ["local-db"]
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: ${DB_NAME:-colonizer}
       POSTGRES_USER: ${DB_USER:-colonizer}
@@ -42,6 +44,12 @@ services:
     extra_hosts:
       # Allows connecting to native hwlayer running on the same Raspberry Pi host
       - "host.docker.internal:host-gateway"
+    # Required for mounting SMB/CIFS shares inside the container via Settings -> SMB Mount
+    cap_add:
+      - SYS_ADMIN
+      - DAC_READ_SEARCH
+    security_opt:
+      - apparmor:unconfined
     environment:
       SETTLEPLATE_CONFIG: ${SETTLEPLATE_CONFIG:-production}
       REDIS_HOST: redis
@@ -58,9 +66,6 @@ services:
       HWLAYER_TOKEN: ${HWLAYER_TOKEN:-}
     volumes:
       - config_data:/app/config
-      # Mount parent /mnt with rslave so host SMB/NFS mounts at /mnt/data propagate
-      # into the container and os.path.ismount('/mnt/data') accurately reflects mount state
-      - ${MNT_DIR:-/mnt}:/mnt:rslave
       - static_files:/src/static
 
   nginx:

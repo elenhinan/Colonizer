@@ -59,7 +59,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg libgl1 libglib2.0-0 unixodbc unixodbc-dev odbcinst; \
+      ca-certificates curl gnupg libgl1 libglib2.0-0 unixodbc unixodbc-dev odbcinst cifs-utils sudo; \
     mkdir -p /usr/share/keyrings; \
     { \
       curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor; \
@@ -86,11 +86,15 @@ COPY hwlayer/__init__.py hwlayer/client.py /app/hwlayer/
 COPY models /app/models
 COPY config/default.json /app/config/default.json
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY install/usr/local/sbin/colonizer-mount-smb /usr/local/sbin/colonizer-mount-smb
+COPY install/etc/sudoers.d/colonizer-smb /etc/sudoers.d/colonizer-smb
 
 # Run as unprivileged user
 RUN useradd --create-home --shell /usr/sbin/nologin colonizer \
     && mkdir -p /app/config /mnt/data /src/static \
-    && chmod +x /usr/local/bin/entrypoint.sh \
+    && chmod +x /usr/local/bin/entrypoint.sh /usr/local/sbin/colonizer-mount-smb \
+    && chown root:root /usr/local/sbin/colonizer-mount-smb /etc/sudoers.d/colonizer-smb \
+    && chmod 440 /etc/sudoers.d/colonizer-smb \
     && chmod -R a+rX /app/webdaemon/static \
     && chown -R colonizer:colonizer /app /mnt/data /src/static
 

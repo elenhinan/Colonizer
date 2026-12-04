@@ -1,0 +1,334 @@
+{% extends "interface.html" %}
+
+{% block page_content %}
+<div id="smb-settings-page" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px;">
+
+	<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 pb-2 border-bottom">
+		<div>
+			<h4 class="mb-0 d-inline-block mr-2">SMB / Windows Share Mount</h4>
+			<span id="unsaved-badge" class="badge badge-warning" style="display: none;">Unsaved changes</span>
+		</div>
+		<div class="d-flex flex-wrap align-items-center mt-2 mt-sm-0">
+			<button id="btn-test-smb" type="button" class="btn btn-primary btn-sm mr-2">
+				<i class="fa fa-plug mr-1"></i>Test Connection
+			</button>
+			<button id="btn-mount-now" type="button" class="btn btn-outline-primary btn-sm mr-2">
+				<i class="fa fa-hdd mr-1"></i>Mount Now
+			</button>
+			<button id="btn-umount-now" type="button" class="btn btn-outline-danger btn-sm mr-2">
+				<i class="fa fa-eject mr-1"></i>Unmount
+			</button>
+			<button id="btn-save-smb" type="button" class="btn btn-success btn-sm">
+				<i class="fa fa-save mr-1"></i>Save &amp; Apply
+			</button>
+		</div>
+	</div>
+
+	<div class="alert alert-success py-2" id="smb-success" style="display: none;" role="alert"></div>
+	<div class="alert alert-danger py-2" id="smb-error" style="display: none;" role="alert"></div>
+
+	<!-- Mount Status Card -->
+	<div class="card mb-3">
+		<div class="card-header py-2 d-flex flex-wrap justify-content-between align-items-center">
+			<strong><i class="fa fa-server mr-2"></i>Current Mount Status</strong>
+			<small class="text-muted">Helper: <code>{{ 'available' if mount_status.helper_available else 'not installed' }}</code></small>
+		</div>
+		<div class="card-body p-3 small" id="smb-status-body">
+			<div class="d-flex flex-wrap align-items-center">
+				<span id="smb-status-badge" class="badge {{ 'badge-success' if mount_status.mounted else 'badge-warning' }} mr-2">
+					{{ 'Mounted' if mount_status.mounted else 'Not Mounted' }}
+				</span>
+				<span class="mr-3"><strong>Mountpoint:</strong> <span class="text-monospace" id="smb-status-mp">{{ mount_status.mountpoint }}</span></span>
+				<span class="mr-3" id="smb-status-source-wrap" style="{{ '' if mount_status.source else 'display:none;' }}">
+					<strong>Source:</strong> <span class="text-monospace" id="smb-status-source">{{ mount_status.source or '' }}</span>
+				</span>
+				<span id="smb-status-writable-wrap" style="{{ '' if mount_status.mounted else 'display:none;' }}">
+					<strong>Writable:</strong>
+					<span id="smb-status-writable" class="badge {{ 'badge-success' if mount_status.writable else 'badge-danger' }}">
+						{{ 'Yes' if mount_status.writable else 'No' }}
+					</span>
+				</span>
+			</div>
+		</div>
+	</div>
+
+	<!-- Test Result Panel -->
+	<div class="card mb-3">
+		<div class="card-header py-2 d-flex flex-wrap justify-content-between align-items-center">
+			<strong><i class="fa fa-plug mr-2"></i>Connection Test</strong>
+			<small class="text-muted">Tests the values currently in the form below (including unsaved edits)</small>
+		</div>
+		<div class="card-body p-3">
+			<div class="border rounded p-2 bg-light">
+				<div id="smb-test-summary" class="d-flex flex-wrap align-items-center">
+					<span class="badge badge-secondary">Not tested</span>
+					<span class="small text-muted ml-2">Click <strong>Test Connection</strong> to verify share path and credentials before saving.</span>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<!-- SMB Configuration Form -->
+	<div class="card mb-3">
+		<div class="card-header py-2 d-flex flex-wrap justify-content-between align-items-center">
+			<strong><i class="fa fa-sliders-h mr-2"></i>SMB Share Configuration</strong>
+			<small class="text-muted">Windows UNC (<code>\\server\share</code>) or Linux (<code>//server/share</code>) paths supported</small>
+		</div>
+		<div class="card-body p-3">
+			<form id="smb-settings-form" novalidate>
+				<div class="form-group mb-3">
+					<div class="custom-control custom-switch">
+						<input type="checkbox" class="custom-control-input smb-input" id="smb-enabled"
+							{% if smb_config.enabled %}checked{% endif %}>
+						<label class="custom-control-label small font-weight-bold" for="smb-enabled">
+							Enable automatic SMB mount &amp; remount
+						</label>
+					</div>
+					<small class="form-text text-muted">
+						When enabled, Colonizer mounts this share on startup and automatically remounts it if the connection drops.
+					</small>
+				</div>
+
+				<div class="row">
+					<div class="col-md-8 mb-3">
+						<label for="smb-share" class="small font-weight-bold mb-1">
+							Windows Share Path <span class="text-danger">*</span>
+						</label>
+						<input type="text" class="form-control form-control-sm text-monospace smb-input"
+							id="smb-share" placeholder="//fileserver.lab.local/Colonizer"
+							value="{{ smb_config.share }}">
+						<div class="invalid-feedback" id="error-share"></div>
+					</div>
+					<div class="col-md-4 mb-3">
+						<label for="smb-mountpoint" class="small font-weight-bold mb-1">
+							Mountpoint <span class="text-danger">*</span>
+						</label>
+						<input type="text" class="form-control form-control-sm text-monospace smb-input"
+							id="smb-mountpoint" placeholder="/mnt/data"
+							value="{{ smb_config.mountpoint }}">
+						<div class="invalid-feedback" id="error-mountpoint"></div>
+					</div>
+				</div>
+
+				<div class="row">
+					<div class="col-md-4 mb-3">
+						<label for="smb-username" class="small font-weight-bold mb-1">Username</label>
+						<input type="text" class="form-control form-control-sm text-monospace smb-input"
+							id="smb-username" autocomplete="off" placeholder="svc_colonizer"
+							value="{{ smb_config.username }}">
+						<div class="invalid-feedback" id="error-username"></div>
+					</div>
+					<div class="col-md-4 mb-3">
+						<label for="smb-password" class="small font-weight-bold mb-1">Password</label>
+						<input type="password" class="form-control form-control-sm text-monospace smb-input"
+							id="smb-password" autocomplete="new-password"
+							placeholder="{{ '•••••••• (leave blank to keep saved)' if smb_config.has_password else 'Enter share password' }}">
+						<div class="invalid-feedback" id="error-password"></div>
+					</div>
+					<div class="col-md-2 mb-3">
+						<label for="smb-domain" class="small font-weight-bold mb-1">Domain</label>
+						<input type="text" class="form-control form-control-sm text-monospace smb-input"
+							id="smb-domain" autocomplete="off" placeholder="Optional"
+							value="{{ smb_config.domain }}">
+						<div class="invalid-feedback" id="error-domain"></div>
+					</div>
+					<div class="col-md-2 mb-3">
+						<label for="smb-version" class="small font-weight-bold mb-1">SMB Version</label>
+						<select class="form-control form-control-sm smb-input" id="smb-version">
+							{% for ver in smb_versions %}
+							<option value="{{ ver }}" {% if smb_config.version == ver %}selected{% endif %}>{{ ver }}</option>
+							{% endfor %}
+						</select>
+						<div class="invalid-feedback" id="error-version"></div>
+					</div>
+				</div>
+			</form>
+			<small class="text-muted">
+				Credentials are passed over stdin to <code>/usr/local/sbin/colonizer-mount-smb</code> (never on the command line)
+				and passwords are automatically redacted in the Audit Trail.
+			</small>
+		</div>
+	</div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+$(function() {
+	function clearMessages() {
+		$('#smb-success, #smb-error').hide().text('');
+		$('.smb-input').removeClass('is-invalid');
+		$('.invalid-feedback').text('');
+	}
+
+	function showFieldErrors(fieldErrors) {
+		if (!fieldErrors) return;
+		Object.keys(fieldErrors).forEach(function(key) {
+			$('#smb-' + key).addClass('is-invalid');
+			$('#error-' + key).text(fieldErrors[key]);
+		});
+	}
+
+	function collectPayload() {
+		return {
+			enabled: $('#smb-enabled').is(':checked'),
+			share: $('#smb-share').val().trim(),
+			mountpoint: $('#smb-mountpoint').val().trim(),
+			username: $('#smb-username').val().trim(),
+			password: $('#smb-password').val(),
+			domain: $('#smb-domain').val().trim(),
+			version: $('#smb-version').val(),
+		};
+	}
+
+	function updateStatusCard(st) {
+		if (!st) return;
+		$('#smb-status-badge')
+			.toggleClass('badge-success', !!st.mounted)
+			.toggleClass('badge-warning', !st.mounted)
+			.text(st.mounted ? 'Mounted' : 'Not Mounted');
+		$('#smb-status-mp').text(st.mountpoint || '/mnt/data');
+		if (st.source) {
+			$('#smb-status-source').text(st.source);
+			$('#smb-status-source-wrap').show();
+		} else {
+			$('#smb-status-source-wrap').hide();
+		}
+		if (st.mounted) {
+			$('#smb-status-writable')
+				.toggleClass('badge-success', !!st.writable)
+				.toggleClass('badge-danger', !st.writable)
+				.text(st.writable ? 'Yes' : 'No');
+			$('#smb-status-writable-wrap').show();
+		} else {
+			$('#smb-status-writable-wrap').hide();
+		}
+	}
+
+	function setButtonsDisabled(disabled) {
+		$('#btn-test-smb, #btn-mount-now, #btn-umount-now, #btn-save-smb').prop('disabled', disabled);
+	}
+
+	$('.smb-input').on('input change', function() {
+		$('#unsaved-badge').show();
+	});
+
+	$('#btn-test-smb').on('click', function() {
+		clearMessages();
+		setButtonsDisabled(true);
+		$('#smb-test-summary').html('<span class="badge badge-info">Testing...</span><span class="small text-muted ml-2">Connecting to SMB share...</span>');
+		$.ajax({
+			url: '/admin/smb/test',
+			method: 'POST',
+			contentType: 'application/json',
+			data: JSON.stringify({ smb: collectPayload() }),
+		}).done(function(res) {
+			if (res.ok) {
+				$('#smb-test-summary').html('<span class="badge badge-success">Connected</span><span class="small ml-2">' + $('<div>').text(res.message || 'Connection succeeded.').html() + '</span>');
+			} else {
+				showFieldErrors(res.field_errors);
+				$('#smb-test-summary').html('<span class="badge badge-danger">Failed</span><span class="small text-danger ml-2">' + $('<div>').text(res.error || 'Connection failed.').html() + '</span>');
+			}
+		}).fail(function(xhr) {
+			var res = xhr.responseJSON || {};
+			showFieldErrors(res.field_errors);
+			$('#smb-test-summary').html('<span class="badge badge-danger">Failed</span><span class="small text-danger ml-2">' + $('<div>').text(res.error || 'Request failed.').html() + '</span>');
+		}).always(function() {
+			setButtonsDisabled(false);
+		});
+	});
+
+	$('#btn-save-smb').on('click', function() {
+		clearMessages();
+		setButtonsDisabled(true);
+		$.ajax({
+			url: '/admin/smb/save',
+			method: 'POST',
+			contentType: 'application/json',
+			data: JSON.stringify({ smb: collectPayload() }),
+		}).done(function(res) {
+			if (!res.ok) {
+				showFieldErrors(res.field_errors);
+				$('#smb-error').text(res.error || 'Failed to save SMB settings.').show();
+				return;
+			}
+			$('#unsaved-badge').hide();
+			$('#smb-password').val('');
+			if (res.smb && res.smb.has_password) {
+				$('#smb-password').attr('placeholder', '•••••••• (leave blank to keep saved)');
+			}
+			if (res.smb && res.smb.share !== undefined) {
+				$('#smb-share').val(res.smb.share);
+			}
+			updateStatusCard(res.mount_status);
+			var msg = 'Saved SMB settings to ' + (res.saved_file || 'config') + '.';
+			if (res.mount_result) {
+				if (res.mount_result.ok) {
+					msg += ' ' + (res.mount_result.message || 'Share mounted.');
+					$('#smb-success').text(msg).show();
+				} else {
+					$('#smb-success').text(msg).show();
+					$('#smb-error').text('Mount failed: ' + (res.mount_result.error || 'Unknown error')).show();
+				}
+			} else {
+				$('#smb-success').text(msg).show();
+			}
+		}).fail(function(xhr) {
+			var res = xhr.responseJSON || {};
+			showFieldErrors(res.field_errors);
+			$('#smb-error').text(res.error || 'Failed to save SMB settings.').show();
+		}).always(function() {
+			setButtonsDisabled(false);
+		});
+	});
+
+	$('#btn-mount-now').on('click', function() {
+		clearMessages();
+		setButtonsDisabled(true);
+		$.ajax({
+			url: '/admin/smb/mount',
+			method: 'POST',
+			contentType: 'application/json',
+			data: JSON.stringify({}),
+		}).done(function(res) {
+			updateStatusCard(res.mount_status);
+			if (res.ok) {
+				$('#smb-success').text(res.message || 'Share mounted.').show();
+			} else {
+				$('#smb-error').text(res.error || 'Mount failed.').show();
+			}
+		}).fail(function(xhr) {
+			var res = xhr.responseJSON || {};
+			$('#smb-error').text(res.error || 'Mount request failed.').show();
+		}).always(function() {
+			setButtonsDisabled(false);
+		});
+	});
+
+	$('#btn-umount-now').on('click', function() {
+		clearMessages();
+		setButtonsDisabled(true);
+		$.ajax({
+			url: '/admin/smb/umount',
+			method: 'POST',
+			contentType: 'application/json',
+			data: JSON.stringify({}),
+		}).done(function(res) {
+			updateStatusCard(res.mount_status);
+			if (res.ok) {
+				$('#smb-success').text(res.message || 'Share unmounted.').show();
+			} else {
+				$('#smb-error').text(res.error || 'Unmount failed.').show();
+			}
+		}).fail(function(xhr) {
+			var res = xhr.responseJSON || {};
+			$('#smb-error').text(res.error || 'Unmount request failed.').show();
+		}).always(function() {
+			setButtonsDisabled(false);
+		});
+	});
+});
+</script>
+{% endblock %}
