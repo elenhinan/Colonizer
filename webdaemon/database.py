@@ -122,9 +122,3 @@ def create_database(app):
 			app.logger.warning(f"Could not connect to SQL database during startup: {e}")
 
 	Thread(target=_create, daemon=True).start()
-
-def create_database_cmd():
-	from webdaemon.model import Settleplate
-	from sqlalchemy.dialects import mssql
-	from sqlalchemy.schema import CreateTable
-	return CreateTable(Settleplate.__table__).compile(dialect=mssql.dialect())

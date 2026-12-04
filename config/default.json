@@ -59,9 +59,6 @@
       "audit_log_creation": false,
       "audit_log_image_capture": false
    },
-   "users": {
-      "admin": "admin"
-   },
    "hive": {
       "confidence_threshold_low": 0.2,
       "confidence_threshold_high": 0.5,

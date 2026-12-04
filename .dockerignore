@@ -21,7 +21,6 @@ config/*
 !config/default.json
 webdaemon/static/bootstrap
 webdaemon/static/fontawesome
-webdaemon/static/tensorflow
 webdaemon/static/fonts
 webdaemon/static/css/bootstrap_themed.css
 webdaemon/static/css/bootstrap_themed.css.map

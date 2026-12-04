@@ -105,13 +105,6 @@ def to_jpg(image):
 	ret, image_encoded = cv2.imencode('.jpg', image, params)
 	return image_encoded.tobytes()
 
-def to_png(image):
-	params = list()
-	params.append(cv2.IMWRITE_PNG_COMPRESSION)
-	params.append(9) # compression level
-	ret, image_encoded = cv2.imencode('.png', image, params)
-	return image_encoded.tobytes()
-
 def from_buffer(img_buf:bytes):
 	np_arr = np.frombuffer(img_buf, np.uint8)
 	return cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
@@ -223,13 +216,6 @@ def autocrop_ring(img_org, settings):
 	img_out = img_out[y1:y2,x1:x2]
 
 	return img_out
-
-def auto_level(img):
-	# histogram equalization
-	img_yuv = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)
-	clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
-	img_yuv[:,:,0] = clahe.apply(img_yuv[:,:,0])
-	return cv2.cvtColor(img_yuv, cv2.COLOR_YUV2RGB)
 
 def rotate_image(image, settings):
 	rotation = settings['cam_rotation'].lower()

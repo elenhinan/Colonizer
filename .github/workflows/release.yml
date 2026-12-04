@@ -21,6 +21,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Git tag matches webdaemon/version.py
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PY_VERSION=$(python3 -c "import importlib.util; s=importlib.util.spec_from_file_location('v','webdaemon/version.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.__version__)")
+          echo "Git tag version: ${TAG_VERSION}"
+          echo "webdaemon/version.py: ${PY_VERSION}"
+          if [ "${TAG_VERSION}" != "${PY_VERSION}" ]; then
+            echo "ERROR: Git tag '${GITHUB_REF_NAME}' does not match webdaemon/version.py ('${PY_VERSION}')" >&2
+            exit 1
+          fi
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:

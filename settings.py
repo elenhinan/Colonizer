@@ -127,20 +127,6 @@ class Settings(FileSystemEventHandler):
 
 settings = Settings()
 
-def user_validator(username, password):
-	user_min = settings['general']['user_min']
-	user_max = settings['general']['user_max']
-
-	if username == 'admin':
-		if password == settings['general']['adminpwd']:
-			return True, ''
-		else:
-			return False, 'Wrong password'
-	elif user_min <= len(username) <= user_max:
-		return True, ''
-	else:
-		return False, 'Invalid username'
-	
 def get_secret(filename='secret.key'):
 	if os.path.exists(filename):
 		with open('secret.key', 'r') as f:
