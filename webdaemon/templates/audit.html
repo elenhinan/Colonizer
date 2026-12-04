@@ -157,7 +157,7 @@
 <script>
 $(document).ready(function () {
 	$('#nav_settings').addClass('active');
-	$('[data-toggle="tooltip"]').tooltip();
+	$('[data-toggle="tooltip"]').tooltip({ container: 'body', boundary: 'window' });
 });
 </script>
 {% endblock %}

@@ -14,7 +14,7 @@
 	<script>
 		$(document).ready(function() {
 			$("#SPform").on("submit", save_cfu);
-			$('[data-toggle="tooltip"]').tooltip();
+			$('[data-toggle="tooltip"]').tooltip({ container: 'body', boundary: 'window' });
 			load_cfu();
 			threshold_high = {{ hive_settings['confidence_threshold_high'] }}
 		});

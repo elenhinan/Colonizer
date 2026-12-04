@@ -8,17 +8,25 @@ months are selected, and ALL entries sharing those barcodes (registrations +
 3-day/7-day/etc. scans) are copied so there are no dangling scan records.
 """
 
+import os
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if __name__ == '__main__':
+	_venv_dir = os.path.join(REPO_ROOT, 'venv')
+	_venv_python = os.path.join(_venv_dir, 'bin', 'python')
+	if os.path.isfile(_venv_python) and os.path.realpath(sys.prefix) != os.path.realpath(_venv_dir):
+		os.execv(_venv_python, [_venv_python, os.path.abspath(__file__), *sys.argv[1:]])
+
 import argparse
 import calendar
 import copy
 import hashlib
 import json
-import os
 import re
 import secrets
 import string
 import subprocess
-import sys
 import time
 from datetime import datetime, timedelta
 
@@ -42,7 +50,6 @@ from sqlalchemy import (
 	select,
 )
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
 	sys.path.insert(0, REPO_ROOT)
 
